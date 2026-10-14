@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // The sbx mark: "sbx" held by four corner brackets. A light sits on the
 // top-right corner while something needs a glance:
@@ -15,10 +16,10 @@ import qs.Commons
 Item {
   id: root
 
-  property color color: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
-  property color ink: Color.background
+  property color color: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
+  property color ink: Commons.Color.background
   property string fontFamily: Style.font.family
   property real fontSize: Math.max(7, Math.round(height * 0.56))
   property string status: "idle"

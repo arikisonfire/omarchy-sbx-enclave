@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Section header in the HUD style: spaced capitals, an accent tick, a hairline
 // running across, and an optional reading on the far end ("2 RUNNING").
@@ -9,9 +10,9 @@ Item {
   property string text: ""
   property string trailing: ""
   property bool trailingAlert: false
-  property color foreground: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
+  property color foreground: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
   // breathing room above the header, so sections read as sections
   property real topGap: Style.space(6)

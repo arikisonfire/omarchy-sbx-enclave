@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // A list of short values (ports, KEY=VALUE, hosts) as removable chips, with an
@@ -12,9 +13,9 @@ Column {
   property var values: []
   property string placeholder: ""
   property var validate: null
-  property color foreground: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
+  property color foreground: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
   property string plusIcon: String.fromCodePoint(0xF0415)
   property string closeIcon: String.fromCodePoint(0xF0156)

@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // "KEY        value" row for detail grids: a fixed key column in spaced
 // capitals, then either `value` as text or whatever is placed inside.
@@ -8,7 +9,7 @@ Item {
 
   property string label: ""
   property string value: ""
-  property color foreground: Color.foreground
+  property color foreground: Commons.Color.foreground
   property string fontFamily: Style.font.family
   property real keyWidth: Style.space(96)
   default property alias extra: slot.data

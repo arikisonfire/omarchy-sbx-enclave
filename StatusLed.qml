@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Status light for a sandbox.
 // mode:
@@ -12,9 +13,9 @@ Item {
 
   property string mode: "stopped"
   property bool animate: true
-  property color foreground: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
+  property color foreground: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
   property real size: Style.space(8)
 
   readonly property bool lit: mode === "running" || mode === "alert"

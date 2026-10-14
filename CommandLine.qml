@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // The exact sbx command as a terminal line: accent prompt, the command, a
@@ -10,8 +11,8 @@ Rectangle {
 
   property string command: ""
   property bool live: true
-  property color foreground: Color.foreground
-  property color accent: Color.accent
+  property color foreground: Commons.Color.foreground
+  property color accent: Commons.Color.accent
   property string fontFamily: Style.font.family
   property string copyIcon: String.fromCodePoint(0xF018F)
   property string checkIcon: String.fromCodePoint(0xF012C)

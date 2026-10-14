@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Sbx.js" as Sbx
 
@@ -17,10 +18,10 @@ Panel {
   readonly property string appName: "sbxEnclave"
 
   // ------------------------------------------------------------------ look
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property string ff: bar ? bar.fontFamily : Style.font.family
-  readonly property color accent: Color.accent
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.62)
   readonly property string home: Quickshell.env("HOME") || ""
   readonly property string pluginDir: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, ""))

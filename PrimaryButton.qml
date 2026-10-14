@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // The one filled button per view (Launch): accent fill, text in the panel
 // background color, spaced capitals. Disabled shows as a hairline outline.
@@ -9,9 +10,9 @@ Rectangle {
   property string text: ""
   property string iconText: ""
   property string fontFamily: Style.font.family
-  property color accent: Color.accent
-  property color ink: Color.background
-  property color foreground: Color.foreground
+  property color accent: Commons.Color.accent
+  property color ink: Commons.Color.background
+  property color foreground: Commons.Color.foreground
   property bool hasCursor: false
 
   signal clicked()

@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Small label in a hairline box: agent names, ports, "RO", counts.
 Rectangle {
@@ -7,7 +8,7 @@ Rectangle {
 
   property string text: ""
   property string iconText: ""
-  property color foreground: Color.foreground
+  property color foreground: Commons.Color.foreground
   property color tone: foreground
   property string fontFamily: Style.font.family
   property bool strong: false

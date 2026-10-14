@@ -1,13 +1,14 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Four corner brackets around the parent's area: the sbxEnclave signature in
 // place of a full border. Decoration only; fills the item it is placed in.
 Item {
   id: root
 
-  property color color: Color.foreground
+  property color color: Commons.Color.foreground
   property real arm: Style.space(9)
   property real stroke: Math.max(1, Style.space(1))
 

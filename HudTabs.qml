@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Tab strip: spaced capitals, the active tab underlined in the accent color,
 // with an optional badge (pending approvals). Keys 1–5 switch tabs.
@@ -9,9 +10,9 @@ Row {
 
   property var tabs: []              // [{ value, label, badge, alert }]
   property string value: ""
-  property color foreground: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
+  property color foreground: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
 
   signal changed(string value)

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls as QQC
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Sbx.js" as Sbx
 
@@ -278,7 +279,7 @@ Item {
             width: Style.space(380)
             padding: Style.space(6)
             background: Rectangle {
-              color: Color.popups.background
+              color: Commons.Color.popups.background
               border.width: 1
               border.color: Qt.rgba(root.panel.fg.r, root.panel.fg.g, root.panel.fg.b, 0.25)
               radius: Style.cornerRadius

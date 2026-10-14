@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // A thin track with a segment sweeping along it while `running`: "busy, but
 // sbx gives no percentage". Sandbox cards show it during Start, Stop and
@@ -9,8 +10,8 @@ Item {
   id: root
 
   property bool running: false
-  property color color: Color.accent
-  property color foreground: Color.foreground
+  property color color: Commons.Color.accent
+  property color foreground: Commons.Color.foreground
 
   implicitHeight: Math.max(2, Style.space(2))
   clip: true
