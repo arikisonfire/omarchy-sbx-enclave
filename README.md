@@ -8,7 +8,7 @@ answer their network requests without opening a terminal.
 
 ## Why Docker Sandboxes?
 
-AI coding agents such as Claude Code, Codex or Gemini CLI get the most done when
+AI coding agents such as Claude Code, Codex or Pi get the most done when
 they may act on their own: run commands, install packages and change files without
 asking first. On your own machine that is a gamble, because the agent can do
 everything you can. It can read your SSH keys and browser profiles, change files
@@ -73,12 +73,14 @@ click away:
 - **Pick the folder** by typing, with the folder chooser, from the focused terminal,
   or from the workspaces of your sandboxes.
 - **Pick the agent:** Claude Code, Codex, Copilot CLI, Cursor, Devin, Docker Agent,
-  Droid, Gemini CLI, Kiro, OpenCode, or a plain shell.
+  Droid, Google Antigravity, Kiro, OpenCode, Pi, or a plain shell. Antigravity and Pi
+  come from Docker's sandbox kits; sbx downloads the kit on first use.
 - **Name and Git mode:** work on the folder directly, or on a private clone whose
   commits you fetch with `git fetch sandbox-<name>`.
 - **More folders**, read-only unless you switch them to read-write.
-- **Advanced:** CPUs, memory, published ports, environment variables, template,
-  pull policy, skills, MCP servers, hosts to block, and kits.
+- **Advanced:** CPUs, memory, published ports, environment variables, env files
+  (their values stay out of the form), template, pull policy, skills, MCP servers,
+  hosts to block, and kits.
 - **The exact command** is shown below the form and can be copied. *Launch* opens
   it in a terminal; *Create only* creates the sandbox in the background, shows each
   step, and stops it again until you first use it.
@@ -124,7 +126,7 @@ or Network when a request is waiting.
 
 - Omarchy with the Quickshell-based shell (Omarchy Quattro)
 - Docker Sandboxes (`sbx`) installed on the host and signed in, see below. Docker
-  Desktop and Docker Engine are not needed. Tested with `sbx` 0.47.0.
+  Desktop and Docker Engine are not needed. Tested with `sbx` 0.54.1.
 
 Everything else it uses ships with Omarchy: `curl`, `jq`, `timeout`, `setpriv`,
 `flock`, `wl-copy`, `xdg-open`, `less`, and for the folder chooser `python-gobject`

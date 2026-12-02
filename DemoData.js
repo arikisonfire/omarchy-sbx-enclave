@@ -1,7 +1,7 @@
 .pragma library
 
 // Made-up but realistic sbx state for demo mode (screenshots, trying the
-// popup without Docker Sandboxes). Shapes follow sbx 0.45.1 JSON output.
+// popup without Docker Sandboxes). Shapes follow sbx 0.45.1 JSON output; versions as of 0.54.1.
 
 function iso(msAgo) { return new Date(Date.now() - msAgo).toISOString() }
 var MIN = 60000, HOUR = 3600000, DAY = 86400000
@@ -15,7 +15,7 @@ function build(home) {
       workspaces: [w("/Work/webshop")], ports: ["127.0.0.1:8080->3000/tcp4"], created_at: iso(2 * DAY) },
     { name: "codex-api", id: "demo-2", agent: "codex", status: "running", last_used_at: iso(9 * MIN),
       workspaces: [w("/Work/api"), w("/Work/shared-libs:ro")], created_at: iso(5 * HOUR) },
-    { name: "gemini-docs", id: "demo-3", agent: "gemini", status: "stopped", last_used_at: iso(3 * HOUR),
+    { name: "pi-docs", id: "demo-3", agent: "pi", status: "stopped", last_used_at: iso(3 * HOUR),
       workspaces: [w("/Notes/docs")], created_at: iso(4 * DAY) },
     { name: "scratch", id: "demo-4", agent: "shell", status: "stopped", last_used_at: iso(2 * DAY),
       workspaces: [], created_at: iso(6 * DAY) }
@@ -31,8 +31,8 @@ function build(home) {
       additional_workspaces: [{ dir: w("/Work/shared-libs"), read_only: true }],
       network_policy: { scope: "global" }, proxy: "172.17.0.3:3128",
       secrets: [{ name: "openai", source: "uploaded" }], mcp_gateway: true, sessions: 2 },
-    "gemini-docs": { name: "gemini-docs", agent: "gemini", kits: [], state: "stopped",
-      image: "docker/sandbox-templates:gemini-docker", auth_mode: "api key · google", workspace: w("/Notes/docs"),
+    "pi-docs": { name: "pi-docs", agent: "pi", kits: [], state: "stopped",
+      image: "docker.io/sbx/pi-image:latest", auth_mode: "api key · anthropic", workspace: w("/Notes/docs"),
       network_policy: { scope: "global" }, proxy: "172.17.0.4:3128", secrets: [], mcp_gateway: false, sessions: 0 },
     "scratch": { name: "scratch", agent: "shell", kits: [], state: "stopped",
       image: "docker/sandbox-templates:shell-docker", auth_mode: "none", workspace: "",
@@ -98,7 +98,7 @@ function build(home) {
 
   var health = [
     { name: "CLI binary", status: "pass", message: "found", hint: "" },
-    { name: "Binary version", status: "pass", message: "v0.47.0", hint: "" },
+    { name: "Binary version", status: "pass", message: "v0.54.1", hint: "" },
     { name: "Daemon", status: "pass", message: "healthy", hint: "" },
     { name: "Virtualization", status: "pass", message: "supported", hint: "" },
     { name: "Disk space", status: "warn", message: "9.4GiB free", hint: "Sandboxes and their images need room to grow. Remove stopped sandboxes under Clean up, or see https://docs.docker.com/ai/sandboxes/" },
@@ -110,10 +110,10 @@ function build(home) {
     rules: rules, secrets: secrets, mcp: mcp, templates: templates, health: health,
     healthSummary: { pass: 5, warn: 1, fail: 0, skip: 0 },
     prune: [
-      { name: "gemini-docs", agent: "gemini", stopped_at: iso(3 * HOUR), workspaces: [w("/Notes/docs")] },
+      { name: "pi-docs", agent: "pi", stopped_at: iso(3 * HOUR), workspaces: [w("/Notes/docs")] },
       { name: "scratch", agent: "shell", stopped_at: iso(2 * DAY), workspaces: [] }
     ],
-    version: { client: "v0.47.0", server: "v0.47.0" },
+    version: { client: "v0.54.1", server: "v0.54.1" },
     daemonLog: h + "/.local/state/sandboxes/sandboxes/sandboxd/daemon.log"
   }
 }

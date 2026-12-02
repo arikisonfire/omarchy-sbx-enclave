@@ -1,11 +1,11 @@
 .pragma library
 
 // The sbx guide: the words you meet, then the commands grouped by what you
-// want to do. Checked against sbx 0.45 and 0.47.
+// want to do. Checked against sbx 0.45, 0.47 and 0.54.
 
 var CONCEPTS = [
   { term: "Sandbox", text: "A small virtual machine (microVM) for one agent: its own Linux, its own Docker, its own network. It sees only the folders you hand it." },
-  { term: "Agent", text: "The AI coding tool inside: Claude Code, Codex, Gemini CLI, Copilot, OpenCode … or just a shell." },
+  { term: "Agent", text: "The AI coding tool inside: Claude Code, Codex, Copilot, OpenCode, Pi … or just a shell. Some agents come as sandbox kits that sbx downloads." },
   { term: "Workspace", text: "A host folder mounted into the sandbox at the same path. The first one is where the agent starts. Append :ro to make one read-only." },
   { term: "Direct or clone", text: "Direct: the agent edits your folder and you see changes at once. Clone: it works on a private Git clone, you fetch its commits when you want them." },
   { term: "Policy", text: "Rules for the network: which hosts sandboxes may reach. Unknown hosts are blocked or wait for your approval." },
