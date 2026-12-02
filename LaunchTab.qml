@@ -32,8 +32,12 @@ Item {
   readonly property string effectiveName: spec.name !== "" ? spec.name : Sbx.defaultName(spec.agent, path)
   readonly property string nameIssue: Sbx.nameProblem(spec.name)
   readonly property var agentInfo: Sbx.agent(spec.agent)
-  readonly property var launchSpec: Object.assign({}, spec, { path: path, name: effectiveName, clone: spec.clone && folderKind === "git" })
-  readonly property var runArgv: Sbx.launchArgs(launchSpec, "run")
+  // env files may start with "~" in the form; sbx gets full paths
+  readonly property var launchSpec: Object.assign({}, spec, { path: path, name: effectiveName, clone: spec.clone && folderKind === "git",
+    envFiles: (spec.envFiles || []).map(function(f) { return Sbx.expandHome(f, root.panel.home) }) })
+  // An existing sandbox of a kit agent is reattached by its name alone: sbx
+  // reads the agent from the sandbox and need not resolve the kit again.
+  readonly property var runArgv: existing && agentInfo.kit ? ["run", "--name", effectiveName] : Sbx.launchArgs(launchSpec, "run")
   readonly property var createArgv: Sbx.launchArgs(launchSpec, "create")
   readonly property bool ready: path !== "" && folderOk && nameIssue === ""
 
@@ -57,7 +61,7 @@ Item {
     return out.slice(0, 8)
   }
 
-  readonly property bool editing: pathField.activeFocus || nameField.activeFocus || ports.editing || envs.editing || deny.editing || kits.editing
+  readonly property bool editing: pathField.activeFocus || nameField.activeFocus || ports.editing || envs.editing || envFiles.editing || deny.editing || kits.editing
 
   // seconds since `sbx create` started, ticking while it runs
   ElapsedSeconds { id: createTimer; active: root.svc.creating; since: root.svc.createStartedAt }
@@ -402,7 +406,7 @@ Item {
         readonly property real tileWidth: Math.floor((width - spacing * (columns - 1)) / columns)
 
         Repeater {
-          model: Sbx.AGENTS
+          model: Sbx.launchAgents()
 
           Item {
             id: tile
@@ -654,6 +658,24 @@ Item {
           }
         }
         DetailRow {
+          label: "Env files"
+          foreground: root.panel.fg
+          fontFamily: root.panel.ff
+          keyWidth: Style.space(90)
+          TokenField {
+            id: envFiles
+            width: parent.width
+            values: root.spec.envFiles || []
+            placeholder: "File of KEY=value lines, e.g. ~/.config/agent.env: the values stay out of this form"
+            validate: function(v) { return /^(\/|~\/)./.test(v) ? "" : "Use a full path, e.g. ~/.config/agent.env" }
+            foreground: root.panel.fg
+            accent: root.panel.accent
+            urgent: root.panel.urgent
+            fontFamily: root.panel.ff
+            onChanged: function(values) { root.panel.setSpec("envFiles", values) }
+          }
+        }
+        DetailRow {
           label: "Template"
           foreground: root.panel.fg
           fontFamily: root.panel.ff
@@ -842,7 +864,7 @@ Item {
 
     CommandLine {
       width: parent.width
-      command: root.path !== "" ? Sbx.commandLine(root.runArgv) : "sbx run " + root.spec.agent + " <folder>"
+      command: root.path !== "" ? Sbx.commandLine(root.runArgv) : "sbx run " + Sbx.agentRef(root.spec.agent) + " <folder>"
       live: root.panel.opened
       foreground: root.panel.fg
       accent: root.panel.accent

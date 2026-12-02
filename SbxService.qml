@@ -419,8 +419,9 @@ Item {
       var parts = String(policyOut.text || "").split("\n\x1e\n")
       var log = svc.parseJson(parts[0])
       if (log) {
-        svc.blockedHosts = log.blocked_hosts instanceof Array ? log.blocked_hosts : []
-        svc.allowedHosts = log.allowed_hosts instanceof Array ? log.allowed_hosts : []
+        var activity = Sbx.policyActivity(log)
+        svc.blockedHosts = activity.blocked
+        svc.allowedHosts = activity.allowed
       }
       var ls = svc.parseJson(parts.length > 1 ? parts[1] : "")
       if (ls && ls.rules instanceof Array) svc.rules = ls.rules
@@ -453,11 +454,12 @@ Item {
       if (svc.demo) return
       var parts = String(catalogOut.text || "").split("\n\x1e\n")
       var t = svc.parseJson(parts[0])
-      if (t && t.images instanceof Array) svc.templates = t.images
+      if (t) svc.templates = Sbx.templateList(t)
       var m = svc.parseJson(parts.length > 1 ? parts[1] : "")
       if (m) {
-        svc.mcpServers = m.servers instanceof Array ? m.servers : []
-        svc.mcpGateway = m.gateway || null
+        var mcp = Sbx.mcpList(m)
+        svc.mcpServers = mcp.servers
+        svc.mcpGateway = mcp.gateway
       }
       var s = svc.parseJson(parts.length > 2 ? parts[2] : "")
       if (s) svc.secrets = (s.secrets instanceof Array ? s.secrets : []).concat(s.custom_secrets instanceof Array ? s.custom_secrets : [])

@@ -102,6 +102,7 @@ Panel {
     parts.push(spec.memory ? spec.memory : "auto ram")
     if (spec.ports.length) parts.push(spec.ports.length + " port" + (spec.ports.length > 1 ? "s" : ""))
     if (spec.env.length) parts.push(spec.env.length + " var" + (spec.env.length > 1 ? "s" : ""))
+    if (spec.envFiles.length) parts.push(spec.envFiles.length + " env file" + (spec.envFiles.length > 1 ? "s" : ""))
     if (spec.template) parts.push("template")
     if (spec.mcp.length) parts.push(spec.mcp.length + " mcp")
     if (spec.deny.length) parts.push(spec.deny.length + " blocked")

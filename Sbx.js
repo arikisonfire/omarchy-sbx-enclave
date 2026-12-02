@@ -4,9 +4,13 @@
 // lists, daemon API parsing and display formatting. No QML, no state.
 
 // ------------------------------------------------------------------ agents
-// Built-in agents of sbx 0.45/0.46. `secret` is the service an API key is
-// stored under with `sbx secret set <service>`; `login` says how to sign in
-// without one.
+// Agents of sbx 0.45 to 0.54. `secret` is the service an API key is stored
+// under with `sbx secret set <service>`; `login` says how to sign in without
+// one. An agent with a `kit` is not built into sbx: Launch passes that
+// sandbox kit reference where the agent name goes, and sbx then lists the
+// sandbox's agent under the kit's name (Docker's Pi kit is named "pi"). A
+// `hidden` agent gets no tile in Launch but keeps its name on the cards of
+// sandboxes that already run it.
 var AGENTS = [
   { id: "claude", label: "Claude Code", vendor: "Anthropic", secret: "anthropic",
     login: "No API key stored? Type /login inside Claude Code to sign in with your subscription." },
@@ -22,12 +26,18 @@ var AGENTS = [
     login: "Uses the provider keys you store (openai, anthropic, google, …)." },
   { id: "droid", label: "Droid", vendor: "Factory", secret: "droid",
     login: "Store a Factory API key, or sign in when Droid asks on first start." },
-  { id: "gemini", label: "Gemini CLI", vendor: "Google", secret: "google",
+  // Docker deprecated Gemini CLI in favour of Antigravity; sbx 0.54 still runs
+  // "gemini" from Docker's Gemini kit, so existing sandboxes keep working.
+  { id: "gemini", label: "Gemini CLI", vendor: "Google", secret: "google", hidden: true,
     login: "Store a Google API key, or sign in with your Google account when asked." },
+  { id: "antigravity", label: "Antigravity", vendor: "Google", secret: "google", kit: "docker.io/sbx/antigravity-kit:latest",
+    login: "Docker's Antigravity kit, the successor of Gemini CLI. Store a Gemini API key under google, or skip the google credential when sbx asks and sign in with your Google account." },
   { id: "kiro", label: "Kiro", vendor: "AWS", secret: "",
     login: "Sign in once with the device flow: `sbx run kiro --name <name> -- login --use-device-flow`." },
   { id: "opencode", label: "OpenCode", vendor: "Open source", secret: "",
     login: "Uses the provider keys you store (openai, anthropic, google, groq, …)." },
+  { id: "pi", label: "Pi", vendor: "Earendil", secret: "", kit: "docker.io/sbx/pi-kit:latest",
+    login: "Docker's Pi kit. Store an Anthropic API key, or mount a folder with your own models.json (other providers, local models) and set PI_CODING_AGENT_DIR to it." },
   { id: "shell", label: "Shell", vendor: "No agent", secret: "",
     login: "A Bash login shell with its own Docker, for manual work and testing." }
 ]
@@ -35,6 +45,18 @@ var AGENTS = [
 function agent(id) {
   for (var i = 0; i < AGENTS.length; i++) if (AGENTS[i].id === id) return AGENTS[i]
   return { id: String(id || ""), label: String(id || "agent"), vendor: "", secret: "", login: "" }
+}
+
+// The agents Launch offers a tile for.
+function launchAgents() {
+  return AGENTS.filter(function(a) { return !a.hidden })
+}
+
+// What sbx takes for the agent: a built-in agent's name, or the reference of
+// the sandbox kit that brings the agent.
+function agentRef(id) {
+  var a = agent(id)
+  return a.kit ? a.kit : String(id || "")
 }
 
 // ------------------------------------------------------------------ names
@@ -99,7 +121,7 @@ function launchArgs(spec, verb) {
   if (s.mcp && s.mcp.length) a.push("--static-mcp", s.mcp.join(","))
   each(s.kits, function(k) { a.push("--kit", k) })
   each(s.deny, function(d) { a.push("--deny-network", d) })
-  a.push(s.agent || "claude")
+  a.push(agentRef(s.agent || "claude"))
   if (s.path) a.push(s.path)
   each(s.extra, function(x) { if (x && x.path) a.push(x.path + (x.ro ? ":ro" : "")) })
   return a
@@ -161,6 +183,45 @@ function statusKind(status) {
   if (s === "stopped" || s === "") return "stopped"
   if (/^(start|stop|creat|remov|restart|pausing|resum|boot|provision|initiali[sz]|pending)/.test(s)) return "busy"
   return "alert"
+}
+
+// ------------------------------------------------------------------ CLI JSON
+// `sbx template ls --json`: { images: [...] } up to sbx 0.47, a plain list of
+// images in sbx 0.54.
+function templateList(json) {
+  if (json instanceof Array) return json
+  return json && json.images instanceof Array ? json.images : []
+}
+
+// `sbx mcp ls --json`: { servers: [...], gateway: {...} } up to sbx 0.47; in
+// sbx 0.54 a plain list of servers in which every server names its gateway.
+function mcpList(json) {
+  var list = json instanceof Array
+  var servers = list ? json : (json && json.servers instanceof Array ? json.servers : [])
+  var gateway = !list && json && json.gateway ? json.gateway : null
+  for (var i = 0; !gateway && i < servers.length; i++) if (servers[i] && servers[i].gateway) gateway = servers[i].gateway
+  return { servers: servers, gateway: gateway }
+}
+
+// `sbx policy log --json`: { blocked_hosts, allowed_hosts } with rows of
+// { host, vm_name, count_since, last_seen } up to sbx 0.47; in sbx 0.54
+// { blocked, allowed } with { host, sandbox_id, count, last_seen }. Rows come
+// back in the first shape, with any other fields kept.
+function policyActivity(json) {
+  var j = json && !(json instanceof Array) ? json : {}
+  function rows(list) {
+    if (!(list instanceof Array)) return []
+    return list.filter(function(r) { return r && typeof r === "object" }).map(function(r) {
+      return Object.assign({}, r, {
+        host: String(r.host || ""),
+        vm_name: String(r.vm_name !== undefined ? r.vm_name : (r.sandbox_id || "")),
+        count_since: r.count_since !== undefined ? r.count_since : (r.count !== undefined ? r.count : ""),
+        last_seen: r.last_seen || ""
+      })
+    })
+  }
+  return { blocked: rows(j.blocked_hosts instanceof Array ? j.blocked_hosts : j.blocked),
+           allowed: rows(j.allowed_hosts instanceof Array ? j.allowed_hosts : j.allowed) }
 }
 
 // ------------------------------------------------------------------ daemon API
