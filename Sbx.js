@@ -4,13 +4,16 @@
 // lists, daemon API parsing and display formatting. No QML, no state.
 
 // ------------------------------------------------------------------ agents
-// Agents of sbx 0.45 to 0.54. `secret` is the service an API key is stored
+// Agents of sbx 0.45 to 0.55. `secret` is the service an API key is stored
 // under with `sbx secret set <service>`; `login` says how to sign in without
 // one. An agent with a `kit` is not built into sbx: Launch passes that
-// sandbox kit reference where the agent name goes, and sbx then lists the
-// sandbox's agent under the kit's name (Docker's Pi kit is named "pi"). A
-// `hidden` agent gets no tile in Launch but keeps its name on the cards of
-// sandboxes that already run it.
+// sandbox kit reference where the agent name goes. The kits are Docker's
+// published workloads, pinned by digest and never by a tag, so a release of
+// this plugin always starts the build it was tested with; a newer agent means
+// a new digest in a plugin update. sbx lists such a sandbox's agent under the
+// last part of the repository name (docker.io/sbx/pi is "pi"), so the id must
+// be that name. A `hidden` agent gets no tile in Launch but keeps its name on
+// the cards of sandboxes that already run it.
 var AGENTS = [
   { id: "claude", label: "Claude Code", vendor: "Anthropic", secret: "anthropic",
     login: "No API key stored? Type /login inside Claude Code to sign in with your subscription." },
@@ -30,16 +33,21 @@ var AGENTS = [
   // "gemini" from Docker's Gemini kit, so existing sandboxes keep working.
   { id: "gemini", label: "Gemini CLI", vendor: "Google", secret: "google", hidden: true,
     login: "Store a Google API key, or sign in with your Google account when asked." },
-  { id: "antigravity", label: "Antigravity", vendor: "Google", secret: "google", kit: "docker.io/sbx/antigravity-kit:latest",
+  // Antigravity 1.5.27
+  { id: "antigravity", label: "Antigravity", vendor: "Google", secret: "google",
+    kit: "docker.io/sbx/antigravity@sha256:290ec6402a9c04e2545930ae9bb1405ad6540ad8819d2cd58098d41152e95ba7",
     login: "Docker's Antigravity kit, the successor of Gemini CLI. Store a Gemini API key under google, or skip the google credential when sbx asks and sign in with your Google account." },
-  // The id is the kit's own name: sbx lists a Hermes sandbox as agent "hermes-agent".
-  { id: "hermes-agent", label: "Hermes", vendor: "Nous Research", secret: "", kit: "docker.io/sbx/hermes-agent-kit:latest",
+  // Hermes Agent 1.0.0
+  { id: "hermes-agent", label: "Hermes", vendor: "Nous Research", secret: "",
+    kit: "docker.io/sbx/hermes-agent@sha256:872558a90bf5cc8b85f2889c4264da0d108f435002f36c5a3bfa33fc29c0de60",
     login: "Docker's Hermes kit. Store a key for this sandbox only (`sbx secret set anthropic --sandbox <name>`; OpenAI, OpenRouter and Copilot work too) and approve it when sbx asks on first launch. Messengers such as Telegram are not in the image." },
   { id: "kiro", label: "Kiro", vendor: "AWS", secret: "",
     login: "Sign in once with the device flow: `sbx run kiro --name <name> -- login --use-device-flow`." },
   { id: "opencode", label: "OpenCode", vendor: "Open source", secret: "",
     login: "Uses the provider keys you store (openai, anthropic, google, groq, …)." },
-  { id: "pi", label: "Pi", vendor: "Earendil", secret: "", kit: "docker.io/sbx/pi-kit:latest",
+  // Pi 1.8.0
+  { id: "pi", label: "Pi", vendor: "Earendil", secret: "",
+    kit: "docker.io/sbx/pi@sha256:0422bd750aed73a0b3a82ff6720368dbe34b10690bcb145f4f9ab80619304ed1",
     login: "Docker's Pi kit. Store an Anthropic API key, or mount a folder with your own models.json (other providers, local models) and set PI_CODING_AGENT_DIR to it." },
   { id: "shell", label: "Shell", vendor: "No agent", secret: "",
     login: "A Bash login shell with its own Docker, for manual work and testing." }

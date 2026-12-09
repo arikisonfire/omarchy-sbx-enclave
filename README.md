@@ -74,7 +74,9 @@ click away:
   or from the workspaces of your sandboxes.
 - **Pick the agent:** Claude Code, Codex, Copilot CLI, Cursor, Devin, Docker Agent,
   Droid, Google Antigravity, Hermes, Kiro, OpenCode, Pi, or a plain shell. Antigravity,
-  Hermes and Pi come from Docker's sandbox kits; sbx downloads the kit on first use.
+  Hermes and Pi come from Docker's sandbox kits, pinned to the build this release was
+  tested with (see [Security and privacy](#security-and-privacy)); sbx downloads the
+  kit on first use.
 - **Name and Git mode:** work on the folder directly, or on a private clone whose
   commits you fetch with `git fetch sandbox-<name>`.
 - **More folders**, read-only unless you switch them to read-write.
@@ -276,6 +278,11 @@ files of its own; its settings leave with its entry in the bar.
 - **Your workspace is not trusted.** An agent in direct mode can write to your
   folder, including `.git`. sbxEnclave reads only `.git/HEAD` to show the branch and
   never runs `git` there.
+- **Kit agents are pinned.** Antigravity, Hermes and Pi start from Docker's published
+  kits by digest, never by a tag such as `latest`, so a release always starts the same
+  build: this one Antigravity 1.5.27, Hermes Agent 1.0.0 and Pi 1.8.0. Newer versions
+  come with sbxEnclave updates. The other agents are passed by name, and `sbx` picks
+  their image just as it does for `sbx run <agent>`.
 - **Secrets stay out of the popup.** It lists their names only. A key is typed into
   `sbx secret set` in a terminal, never into sbxEnclave.
 - **Light on your keyring.** Every `sbx` call opens sessions with the Secret
