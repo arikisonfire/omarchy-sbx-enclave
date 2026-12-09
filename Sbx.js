@@ -32,6 +32,9 @@ var AGENTS = [
     login: "Store a Google API key, or sign in with your Google account when asked." },
   { id: "antigravity", label: "Antigravity", vendor: "Google", secret: "google", kit: "docker.io/sbx/antigravity-kit:latest",
     login: "Docker's Antigravity kit, the successor of Gemini CLI. Store a Gemini API key under google, or skip the google credential when sbx asks and sign in with your Google account." },
+  // The id is the kit's own name: sbx lists a Hermes sandbox as agent "hermes-agent".
+  { id: "hermes-agent", label: "Hermes", vendor: "Nous Research", secret: "", kit: "docker.io/sbx/hermes-agent-kit:latest",
+    login: "Docker's Hermes kit. Store a key for this sandbox only (`sbx secret set anthropic --sandbox <name>`; OpenAI, OpenRouter and Copilot work too) and approve it when sbx asks on first launch. Messengers such as Telegram are not in the image." },
   { id: "kiro", label: "Kiro", vendor: "AWS", secret: "",
     login: "Sign in once with the device flow: `sbx run kiro --name <name> -- login --use-device-flow`." },
   { id: "opencode", label: "OpenCode", vendor: "Open source", secret: "",

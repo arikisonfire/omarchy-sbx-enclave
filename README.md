@@ -73,8 +73,8 @@ click away:
 - **Pick the folder** by typing, with the folder chooser, from the focused terminal,
   or from the workspaces of your sandboxes.
 - **Pick the agent:** Claude Code, Codex, Copilot CLI, Cursor, Devin, Docker Agent,
-  Droid, Google Antigravity, Kiro, OpenCode, Pi, or a plain shell. Antigravity and Pi
-  come from Docker's sandbox kits; sbx downloads the kit on first use.
+  Droid, Google Antigravity, Hermes, Kiro, OpenCode, Pi, or a plain shell. Antigravity,
+  Hermes and Pi come from Docker's sandbox kits; sbx downloads the kit on first use.
 - **Name and Git mode:** work on the folder directly, or on a private clone whose
   commits you fetch with `git fetch sandbox-<name>`.
 - **More folders**, read-only unless you switch them to read-write.
@@ -126,7 +126,7 @@ or Network when a request is waiting.
 
 - Omarchy with the Quickshell-based shell (Omarchy Quattro)
 - Docker Sandboxes (`sbx`) installed on the host and signed in, see below. Docker
-  Desktop and Docker Engine are not needed. Tested with `sbx` 0.54.1.
+  Desktop and Docker Engine are not needed. Tested with `sbx` 0.54.1 and 0.55.0.
 
 Everything else it uses ships with Omarchy: `curl`, `jq`, `timeout`, `setpriv`,
 `flock`, `wl-copy`, `xdg-open`, `less`, and for the folder chooser `python-gobject`

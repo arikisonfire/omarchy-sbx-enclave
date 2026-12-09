@@ -47,11 +47,13 @@ Panel {
   // ------------------------------------------------------------------ data
   // Demo mode (IPC `demo on`): made-up sandboxes, nothing is asked of sbx.
   // A placeholder home, not the real one — this fills the Launch form, and a
-  // demo screenshot must never reveal whose machine it was taken on.
+  // demo screenshot must never reveal whose machine it was taken on. The form
+  // stays light on purpose: with thirteen agent tiles (four rows), a second
+  // folder, a port and an MCP server no longer fit the popup's 740 px.
   readonly property string demoHome: "/home/demo"
   property bool demoMode: false
   onDemoModeChanged: if (demoMode) {
-    spec = Object.assign(defaultSpec(), { path: demoHome + "/Work/webshop-v2", ports: ["8080:3000"], extra: [{ path: demoHome + "/Work/design-system", ro: true }], mcp: ["notion"] })
+    spec = Object.assign(defaultSpec(), { path: demoHome + "/Work/webshop-v2" })
   } else spec = defaultSpec()
 
   SbxService {
