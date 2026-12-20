@@ -128,7 +128,7 @@ or Network when a request is waiting.
 
 - Omarchy with the Quickshell-based shell (Omarchy Quattro)
 - Docker Sandboxes (`sbx`) installed on the host and signed in, see below. Docker
-  Desktop and Docker Engine are not needed. Tested with `sbx` 0.54.1 and 0.55.0.
+  Desktop and Docker Engine are not needed. Tested with `sbx` 0.55.0 and 0.57.0.
 
 Everything else it uses ships with Omarchy: `curl`, `jq`, `timeout`, `setpriv`,
 `flock`, `wl-copy`, `xdg-open`, `less`, and for the folder chooser `python-gobject`
@@ -291,9 +291,12 @@ files of its own; its settings leave with its entry in the bar.
   seconds (every 3 while the popup is open), the sandbox list once a minute (every
   10 seconds while the popup is open). The `sbx` command runs only for actions and
   for the data a tab shows, and those results are kept for a short while.
-- **No usage reports from it.** sbxEnclave's own `sbx` calls set
-  `SBX_NO_TELEMETRY=1`, Docker's documented switch. Commands it opens in a terminal
-  use your own environment.
+- **Usage reports follow your `sbx` setting.** Up to 1.2.1, sbxEnclave turned off
+  `sbx`'s usage reports for its own calls with `SBX_NO_TELEMETRY=1`. `sbx` 0.57
+  retired that variable: while it is set, commands fail until the opt-out is
+  saved. So sbxEnclave no longer sets it. To turn the reports off for every `sbx`
+  call, sbxEnclave's included, run `sbx settings set telemetry.disabled true` once
+  and then `sbx daemon restart`, which stops running sandboxes.
 - **It writes one setting.** The lock changes `protectedSandboxes` in `shell.json`,
   with Omarchy's own `omarchy-shell-config` helper and the same file lock Omarchy
   uses.

@@ -159,16 +159,18 @@ Item {
   // ------------------------------------------------------------------ helpers
   readonly property var guard: ["setpriv", "--pdeathsig", "KILL", "--"]
 
-  // The plugin's own sbx calls send no CLI usage telemetry (the documented
-  // opt-out, docs.docker.com/ai/sandboxes/faq).
+  // No SBX_NO_TELEMETRY here: sbx 0.57 retired it, and while it is set every
+  // command except `version` fails until the opt-out is saved. The opt-out is
+  // now the setting telemetry.disabled (`sbx settings set telemetry.disabled
+  // true`), and it covers these calls too.
   function timed(seconds, argv) {
-    return ["timeout", "-k", "3", String(seconds)].concat(guard, ["env", "SBX_NO_TELEMETRY=1", svc.sbx], argv)
+    return ["timeout", "-k", "3", String(seconds)].concat(guard, [svc.sbx], argv)
   }
 
   // Several sbx calls in one process, outputs split by a record separator
   // line. calls: argv arrays; every word is shell-quoted, the sbx path is $1.
   function batch(seconds, calls) {
-    var script = "export SBX_NO_TELEMETRY=1; " + calls.map(function(argv) {
+    var script = calls.map(function(argv) {
       return 'setpriv --pdeathsig KILL -- "$1" ' + argv.map(Sbx.shellWord).join(" ")
     }).join("; printf '\\n\\x1e\\n'; ")
     return ["timeout", "-k", "3", String(seconds)].concat(guard, ["bash", "-c", script, "sbx-enclave", svc.sbx])
