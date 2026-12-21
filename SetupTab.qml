@@ -121,7 +121,10 @@ Item {
             onClicked: root.panel.daemonAction("start")
           }
           Button {
-            visible: root.panel.daemonJob ? root.panel.daemonVerb === "restart" : root.svc.daemon === "running" || root.svc.daemon === "unresponsive"
+            // also for a daemon that holds its lock but gives no usable answer
+            visible: root.panel.daemonJob ? root.panel.daemonVerb === "restart"
+              : root.svc.daemon === "running" || root.svc.daemon === "unresponsive"
+                || (root.svc.daemon === "unknown" && root.svc.daemonPresence === "present")
             enabled: !root.panel.daemonJob
             opacity: enabled ? 1 : 0.45
             text: enabled ? "Restart" : "Restarting …"
@@ -201,13 +204,17 @@ Item {
       HudHeader {
         id: reportsHeader
         // off: saved, and the daemon follows it; pending: saved, the daemon
-        // still reports (allowed for good or until it restarts); allowed: the
-        // reports are on and allowed (demo mode shows off)
+        // still reports (allowed for good or until it restarts); unclear:
+        // saved, but whether the daemon follows it is not known (allowed);
+        // allowed: the reports are on and allowed (demo mode shows off)
         readonly property string view: root.panel.demoMode ? "off"
-          : root.svc.telemetry === "off" ? (root.svc.daemonQuiet ? "off" : "pending") : "allowed"
+          : root.svc.telemetry !== "off" ? "allowed"
+          : root.svc.daemonQuiet ? "off"
+          : root.svc.placeKnown && root.svc.daemonPresence === "present" ? "pending" : "unclear"
         width: parent.width
         text: "Usage reports"
-        trailing: view === "off" ? "off" : view === "pending" ? "off · restart pending" : "on · allowed"
+        trailing: view === "off" ? "off" : view === "pending" ? "off · restart pending"
+          : view === "unclear" ? "off · daemon unclear" : "on · allowed"
         trailingAlert: view !== "off"
         foreground: root.panel.fg
         accent: root.panel.accent
@@ -232,6 +239,8 @@ Item {
             ? "telemetry.disabled is saved, and the daemon started with it or is stopped: neither sbx commands nor the daemon report to Docker."
             : reportsHeader.view === "pending"
             ? "sbx commands report nothing. The daemon started before the setting was saved and reports each request until it restarts" + (root.svc.interimAllowed && !root.panel.reportsAllowed ? "; you allowed that until then." : ".")
+            : reportsHeader.view === "unclear"
+            ? "sbx commands report nothing. sbxEnclave cannot tell whether the daemon follows the setting (" + (root.svc.checkReason || "no clear answer") + "); you allowed it to work anyway."
             : "You allowed sbxEnclave to work with Docker's usage reports on: sbx reports each command with your Docker account ID, and the daemon each request."
           color: root.panel.dim
           font.family: root.panel.ff

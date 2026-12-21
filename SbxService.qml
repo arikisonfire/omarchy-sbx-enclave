@@ -24,8 +24,10 @@ import "DemoData.js" as DemoData
 // does not answer the health check in time is reported as "unresponsive", and
 // polling then slows to a minute.
 //
-// A missing or refusing socket means the daemon is down; the poll never
-// starts it: a bar widget must not keep a VM daemon alive on its own.
+// The poll never starts the daemon: a bar widget must not keep a VM daemon
+// alive on its own. It finds the daemon where sbx does for the shell's
+// environment (Sbx.sbxPlaces) and tells whether one runs from the daemon's
+// lock, not from its socket alone (daemon-probe.sh, Sbx.daemonPresence).
 //
 // sbx reports usage to Docker unless its setting telemetry.disabled is saved
 // (Docker's default is on; measured with sbx 0.57.0): the CLI reports each
@@ -38,7 +40,10 @@ import "DemoData.js" as DemoData
 // retired the variable and left no switch for a single call. So until the
 // reports are off for both, or the user lets sbxEnclave work with them on,
 // nothing here runs sbx or reads more from the socket than the daemon's
-// health (cliAllowed; the popup asks, see UsageNotice).
+// health (cliAllowed; the popup asks, see UsageNotice). "Off for the daemon"
+// needs proof: no daemon runs (confirmed, not merely unanswered), or the one
+// that runs started after the opt-out was saved. Whatever the poll cannot
+// tell for certain keeps sbx shut.
 Item {
   id: svc
 
@@ -52,8 +57,21 @@ Item {
   property string sbx: "sbx"
   property bool resolved: false
   property bool installed: true
-  // The default place; `sbx daemon status` corrects it when nothing answers there.
-  property string socket: home + "/.local/state/sandboxes/sandboxes/sandboxd/sandboxd.sock"
+  readonly property string pluginDir: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, ""))
+  // Where sbx keeps the daemon and its settings for the shell's environment,
+  // the same place the sbx calls started from here use (Sbx.sbxPlaces). Read
+  // once: the shell's environment does not change while it runs.
+  readonly property var places: Sbx.sbxPlaces({
+    XDG_STATE_HOME: Quickshell.env("XDG_STATE_HOME"),
+    XDG_CONFIG_HOME: Quickshell.env("XDG_CONFIG_HOME"),
+    DOCKER_SANDBOXES_APP_NAME: Quickshell.env("DOCKER_SANDBOXES_APP_NAME"),
+    DOCKER_SANDBOXES_API: Quickshell.env("DOCKER_SANDBOXES_API")
+  }, home)
+  // The poll can tell what the daemon does only for a daemon at a known
+  // place that reads the settings file below. With DOCKER_SANDBOXES_API, sbx
+  // uses another daemon, which reads its own settings.
+  readonly property bool placeKnown: places.problem === "" && places.api === ""
+  readonly property string daemonDir: places.daemonDir
 
   // ---------------------------------------------------------------- state
   property string daemon: "unknown"        // running | stopped | unresponsive | unknown
@@ -71,51 +89,71 @@ Item {
   // telemetry: what sbx's settings file says (Sbx.telemetrySetting), read
   // without running sbx: off | on | unknown, pending before the first read.
   // The file holds sbx's overrides only, so a missing one means the reports
-  // are on (Docker's default).
-  // settingsSince, daemonSince: when that file last changed (its ctime,
-  // which a rename or `touch` moves forward too) and when the daemon at
-  // `socket` started (the mtime of its socket, made when it starts), in
-  // seconds since the epoch; -1 before the first poll, 0 for a file that is
-  // not there. Every poll reads all three in one process (healthCommand), so
-  // they always belong together.
-  readonly property string configHome: {
-    var x = Quickshell.env("XDG_CONFIG_HOME")
-    return x && String(x).charAt(0) === "/" ? String(x) : home + "/.config"
-  }
-  readonly property string settingsFile: configHome + "/sandboxes/sandboxes/settings.json"
+  // are on (Docker's default). settingsSince: when the file last changed
+  // (its ctime, which a rename or `touch` moves forward too; for a symlink
+  // also the link's), in seconds since the epoch; -1 before the first poll,
+  // 0 for a file that is not there.
+  readonly property string settingsFile: places.settings
   property string settingsText: ""
   property double settingsSince: -1
-  property double daemonSince: -1
   readonly property string telemetry: settingsSince < 0 ? "pending"
     : settingsSince === 0 ? "on" : Sbx.telemetrySetting(settingsText)
 
+  // What the poll found out about the daemon (Sbx.daemonPresence), from the
+  // same read as the settings (daemon-probe.sh):
+  //   daemonPresence  absent (certain that none runs), present, or unknown
+  //   daemonId        "<pid>@<time>" of the present daemon, "" otherwise
+  //   daemonSince     when it took its lock (the mtime of its PID file,
+  //                   written before it reads its settings); -1 before the
+  //                   first poll, 0 when none is present
+  //   presenceWhy     what made the presence unknown
+  //   unclearPolls    polls in a row that left it unknown
+  property string daemonPresence: "unknown"
+  property string daemonId: ""
+  property double daemonSince: -1
+  property string presenceWhy: ""
+  property int unclearPolls: 0
+
   // The user's choice in the popup: allowUsageReports in shell.json (the
   // panel hands it in), or "Allow until the daemon restarts", which holds
-  // for the daemon that runs now (its daemonSince) and is not saved.
+  // for the daemon that runs now (its daemonId) and is not saved.
   property bool reportsAllowed: false
-  property double interimFor: 0
-  readonly property bool interimAllowed: interimFor > 0 && interimFor === daemonSince
+  property string interimFor: ""
+  readonly property bool interimAllowed: placeKnown && daemonPresence === "present"
+    && interimFor !== "" && interimFor === daemonId
 
   // The daemon reads telemetry.disabled when it starts, so it reports
-  // nothing only when it started after the setting was saved, or when it is
-  // not running (it reads the setting at its next start). One that started
-  // while the file said off stays quiet until it stops, whatever the file
-  // says later: the poll remembers it by its start (quietDaemon), so that a
-  // later save, of another setting or of the opt-out again, asks for no
-  // restart.
-  property double quietDaemon: 0
-  readonly property bool daemonQuiet: daemon === "stopped"
-    || (daemonSince > 0 && (daemonSince === quietDaemon || (settingsSince > 0 && daemonSince > settingsSince)))
+  // nothing only when it is certain that none runs (one that starts later
+  // reads the saved setting), or when the one that runs took its lock after
+  // the setting was saved. A daemon that does not answer counts as running:
+  // only its free lock shows that it is gone. One that started while the
+  // file said off stays quiet until it stops, whatever the file says later:
+  // the poll remembers it by its id (quietDaemon), so that a later save, of
+  // another setting or of the opt-out again, asks for no restart.
+  property string quietDaemon: ""
+  readonly property bool daemonQuiet: placeKnown && (daemonPresence === "absent"
+    || (daemonPresence === "present" && daemonId !== "" && daemonSince > 0
+        && (daemonId === quietDaemon || (settingsSince > 0 && daemonSince > settingsSince))))
   // "" lets sbx run. "ask": the reports are on (or the setting is unknown)
   // and the user has not chosen. "restart": telemetry.disabled is saved, but
-  // the daemon that runs started before that and still reports.
+  // the daemon that runs took its lock before that and still reports.
+  // "check": telemetry.disabled is saved, but the poll cannot tell whether
+  // the daemon follows it (presenceWhy, places.problem, places.api).
   readonly property string reportsState: reportsAllowed ? ""
-    : telemetry !== "off" ? "ask" : daemonQuiet || interimAllowed ? "" : "restart"
+    : telemetry !== "off" ? "ask"
+    : daemonQuiet || interimAllowed ? ""
+    : placeKnown && daemonPresence === "present" ? "restart" : "check"
   readonly property bool cliAllowed: reportsState === ""
-  // Enough is known to tell which: the setting read, the daemon checked, and
-  // with the opt-out saved and a daemon up, the daemon's start read too.
-  readonly property bool reportsSettled: telemetry !== "pending" && daemon !== "unknown"
-    && !(telemetry === "off" && daemon !== "stopped" && daemonSince < 0)
+  // Enough is known to show the notice: the setting read and, with the
+  // opt-out saved, the daemon checked. A daemon that starts, stops or
+  // restarts during a poll leaves it unknown for that poll only, so the
+  // notice says "check" only after two such polls in a row.
+  readonly property bool reportsSettled: telemetry !== "pending"
+    && (telemetry !== "off" || !placeKnown || daemonPresence !== "unknown" || unclearPolls >= 2)
+  // Why the daemon's state is not known, for the notice.
+  readonly property string checkReason: places.problem !== "" ? places.problem
+    : places.api !== "" ? "sbx is set to use the daemon in DOCKER_SANDBOXES_API, which reads its own settings"
+    : presenceWhy
 
   // Once sbx may run, the list and the approvals are read right away. Later,
   // not at once: the change can come from inside the poll's own onExited,
@@ -180,7 +218,7 @@ Item {
   }
 
   // ------------------------------------------------------------------ demo
-  readonly property string defaultLog: home + "/.local/state/sandboxes/sandboxes/sandboxd/daemon.log"
+  readonly property string defaultLog: places.log
 
   onDemoChanged: {
     if (demo) loadDemo()
@@ -188,7 +226,7 @@ Item {
       sandboxes = []; approvals = []; details = ({}); blockedHosts = []; allowedHosts = []; rules = []
       templates = []; mcpServers = []; mcpGateway = null; secrets = []; health = []; healthSummary = null
       pruneCandidates = []; daemon = "unknown"; clientVersion = ""; serverVersion = ""; signedOut = false
-      daemonLog = defaultLog; infoAskedAt = 0; inspectedAt = ({})
+      daemonLog = defaultLog; inspectedAt = ({})
       versionAsked = false; listAt = 0; policyAt = 0; catalogAt = 0; pruneAt = 0
       refresh()
     }
@@ -255,30 +293,26 @@ Item {
 
   // Several GETs on the daemon socket in one process, outputs split like
   // batch(). calls: [{ path, seconds, stream }]; a stream (NDJSON) is read for
-  // `seconds` and then cut, so its timeout is expected and stays quiet. The
-  // socket path is $1.
+  // `seconds` and then cut, so its timeout is expected and stays quiet. $1 is
+  // the daemon's folder: the socket is named relative to it, like in
+  // daemon-probe.sh, so a long path does not run into the limit on socket
+  // paths.
   function api(seconds, calls) {
-    var script = calls.map(function(c) {
+    var script = '[ -n "$1" ] && cd -- "$1" || exit 0; ' + calls.map(function(c) {
       return "setpriv --pdeathsig KILL -- curl " + (c.stream ? "-sN" : "-sS") + " --max-time " + Math.max(1, Math.round(Number(c.seconds) || 1))
-        + ' --unix-socket "$1" ' + Sbx.shellWord("http://localhost" + c.path)
+        + " --unix-socket sandboxd.sock " + Sbx.shellWord("http://localhost" + c.path)
     }).join("; printf '\\n\\x1e\\n'; ") + "; true"
-    return ["timeout", "-k", "3", String(seconds)].concat(guard, ["bash", "-c", script, "sbx-enclave", svc.socket])
+    return ["timeout", "-k", "3", String(seconds)].concat(guard, ["bash", "-c", script, "sbx-enclave", svc.daemonDir])
   }
 
-  // The poll's own reads, in one process: the daemon's health, the one
-  // request the daemon does not report, then the start of the daemon (its
-  // socket), sbx's settings file and the time that file last changed
-  // (telemetry, daemonQuiet). The file is read after the daemon's start and
-  // before its own time, so a save or a restart in between makes it look
-  // newer, never older. Outputs split like batch(); $1 is the socket, $2 the
-  // settings file. Like api(), it keeps no exit status of curl; onExited
-  // tells a stuck daemon by curl's message.
-  readonly property var healthCommand: ["timeout", "-k", "3", "10"].concat(guard, ["bash", "-c",
-    "setpriv --pdeathsig KILL -- curl -sS --max-time 6 --unix-socket \"$1\" http://localhost/daemon/health"
-      + "; printf '\\n\\x1e\\n'; stat -L -c %.9Y -- \"$1\" 2>/dev/null"
-      + "; printf '\\n\\x1e\\n'; { [ -f \"$2\" ] && head -c 65536 -- \"$2\"; } 2>/dev/null"
-      + "; printf '\\n\\x1e\\n'; stat -L -c %.9Z -- \"$2\" 2>/dev/null; true",
-    "sbx-enclave", svc.socket, svc.settingsFile])
+  // The poll's own reads, in one process (daemon-probe.sh): the daemon's
+  // lock and PID file, its health (the one request the daemon does not
+  // report), then sbx's settings file and the time that file last changed.
+  // Sbx.parseProbe reads the output, Sbx.daemonPresence tells from it whether
+  // a daemon runs. An empty folder or file (places.problem) leaves the
+  // daemon unknown.
+  readonly property var probeCommand: ["timeout", "-k", "3", "10"].concat(guard,
+    ["bash", pluginDir + "daemon-probe.sh", placeKnown ? places.daemonDir : "", places.settings])
 
   function parseJson(text) {
     try { return JSON.parse(String(text || "")) } catch (e) { return null }
@@ -340,28 +374,6 @@ Item {
     }
   }
 
-  // Only when nothing answers at the default socket, and not more than once
-  // per cooldown: where the daemon keeps its socket and its log. A cooldown
-  // instead of a one-time latch so a daemon that moves its socket later
-  // (reinstall, upgrade) is picked up again instead of showing "stopped"
-  // until the plugin reloads.
-  property double infoAskedAt: 0
-  readonly property int infoCooldown: 300000
-
-  Process {
-    id: infoProc
-    command: svc.timed(8, ["daemon", "status", "--json"])
-    stdout: StdioCollector { id: infoOut; waitForEnd: true }
-    onExited: {
-      var d = svc.parseJson(infoOut.text)
-      var moved = d && d.socket && String(d.socket) !== svc.socket
-      if (d && d.socket) svc.socket = String(d.socket)
-      // demo mode keeps its made-up log path (screenshots)
-      if (d && d.logs && !svc.demo) svc.daemonLog = String(d.logs)
-      if (moved && svc.autoPoll && !svc.demo) svc.refresh()
-    }
-  }
-
   // The client version, once, when Launch or Setup first loads the catalog.
   property bool versionAsked: false
 
@@ -383,36 +395,44 @@ Item {
     }
   }
 
-  // curl exits 7 when nothing listens on the socket (or it is gone) and 28
-  // when the daemon does not answer in time.
+  // One poll (probeCommand). The presence decides what sbx may do
+  // (daemonQuiet); the health reply only what the popup shows:
+  //   running       the daemon answered its health check
+  //   stopped       certain that no daemon runs (daemonPresence absent)
+  //   unresponsive  curl gave up waiting (exit code 28), or the poll did
+  //   unknown       anything else: starting, stopping, an answer that makes
+  //                 no sense, a poll that could not tell
+  // A poll cut short keeps the settings it read last, but not the daemon.
   Process {
     id: daemonProc
-    command: svc.healthCommand
+    command: svc.probeCommand
     stdout: StdioCollector { id: daemonOut; waitForEnd: true }
-    stderr: StdioCollector { id: daemonErr; waitForEnd: true }
     onExited: function(exitCode) {
       if (svc.demo) return
-      var parts = String(daemonOut.text || "").split("\n\x1e\n")
-      var h = svc.parseJson(parts[0])
-      var err = String(daemonErr.text || "")
-      // The daemon's start and the settings, unless the process was cut
-      // short. The file sits between the two times and may hold the
-      // separator itself, so its time is taken from the end.
-      if (parts.length >= 4) {
-        svc.daemonSince = Sbx.statTime(parts[1])
-        svc.settingsText = parts.slice(2, -1).join("\n\x1e\n")
-        svc.settingsSince = Sbx.statTime(parts[parts.length - 1])
-        if (svc.telemetry === "off" && svc.settingsSince > 0 && svc.daemonSince > svc.settingsSince)
-          svc.quietDaemon = svc.daemonSince
+      var probe = Sbx.parseProbe(daemonOut.text)
+      var found = svc.placeKnown ? Sbx.daemonPresence(probe)
+        : { presence: "unknown", id: "", since: 0, why: "" }
+      if (probe) {
+        svc.settingsText = probe.settingsText
+        svc.settingsSince = probe.settingsTime
       }
-      if (h && h.status) {
-        svc.daemon = "running"
-        if (h.version) svc.serverVersion = String(h.version)
-      } else if (/curl: \(28\)/.test(err) || exitCode === 124 || exitCode === 137) {
-        svc.daemon = "unresponsive"
-      } else {
-        svc.daemon = "stopped"
-      }
+      svc.daemonPresence = found.presence
+      svc.daemonId = found.id
+      svc.daemonSince = found.since
+      svc.presenceWhy = found.why
+      svc.unclearPolls = found.presence === "unknown" ? svc.unclearPolls + 1 : 0
+      // the file said off before this daemon took its lock: it stays quiet
+      if (found.presence === "present" && svc.telemetry === "off" && svc.settingsSince > 0 && found.since > svc.settingsSince)
+        svc.quietDaemon = found.id
+      var h = Sbx.healthReply(probe)
+      if (found.presence === "absent") svc.daemon = "stopped"
+      else if (h) svc.daemon = "running"
+      else if ((probe && probe.curlExit === 28) || exitCode === 124 || exitCode === 137) svc.daemon = "unresponsive"
+      else svc.daemon = "unknown"
+      if (h && h.version) svc.serverVersion = String(h.version)
+      // A daemon that starts, stops or restarts during a poll leaves it
+      // unknown: look again soon instead of at the next regular poll.
+      if (found.presence === "unknown" && svc.unclearPolls === 1 && svc.autoPoll) unclearRetry.restart()
       if (svc.daemon === "running") {
         // The daemon reports /sandbox and /user-prompts: not before the choice.
         if (!svc.cliAllowed) { svc.clearList(); return }
@@ -427,11 +447,14 @@ Item {
         svc.approvals = []
         svc.signedOut = false
         svc.listAt = 0
-        if (svc.daemon === "stopped" && svc.cliAllowed && !svc.fresh(svc.infoAskedAt, svc.infoCooldown) && !infoProc.running) {
-          svc.infoAskedAt = Date.now(); infoProc.running = true
-        }
       }
     }
+  }
+
+  Timer {
+    id: unclearRetry
+    interval: 1000
+    onTriggered: svc.poll(false)
   }
 
   // The sandboxes (when due) and the pending approvals. /user-prompts is a

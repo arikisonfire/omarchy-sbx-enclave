@@ -472,12 +472,14 @@ function reportsSetting(text, pluginId, folderId) {
 // keys ({"telemetry.disabled": true}). "off" when telemetry.disabled is
 // true; "on" when it is false or not set, which is Docker's default;
 // "unknown" when the text is not a JSON object or the value not a boolean.
+// Only the dotted key counts: sbx 0.57 ignores {"telemetry": {"disabled":
+// true}} and reports, so that form is "on" here too. With a key given twice,
+// the last one counts, in JSON.parse as in sbx.
 function telemetrySetting(text) {
   var config
   try { config = JSON.parse(String(text || "")) } catch (e) { return "unknown" }
   if (!config || typeof config !== "object" || config instanceof Array) return "unknown"
-  var value = config["telemetry.disabled"]
-  if (value === undefined && config.telemetry && typeof config.telemetry === "object") value = config.telemetry.disabled
+  var value = Object.prototype.hasOwnProperty.call(config, "telemetry.disabled") ? config["telemetry.disabled"] : undefined
   if (value === undefined || value === null || value === false) return "on"
   return value === true ? "off" : "unknown"
 }
@@ -490,4 +492,156 @@ function statTime(text) {
   if (!/^[0-9]+(\.[0-9]+)?$/.test(t)) return 0
   var n = Number(t)
   return isFinite(n) && n > 0 ? n : 0
+}
+
+// ------------------------------------------------------------------ the daemon's place
+// Where sbx keeps the daemon and the settings of an environment, worked out
+// the way sbx 0.57.0 does it (measured; `sbx daemon status --json` names the
+// socket it uses):
+//   state    $XDG_STATE_HOME, ~/.local/state when unset or empty. sbx takes
+//            a relative one as it is, relative to its working directory.
+//   config   $XDG_CONFIG_HOME, ~/.config when unset or empty. With a
+//            relative one sbx refuses to run.
+//   app      "sandboxes", or "sandboxes-<name>" for DOCKER_SANDBOXES_APP_NAME;
+//            sbx refuses a name with anything but letters, digits, - and _.
+//   daemon   <state>/sandboxes/<app>/sandboxd, with sandboxd.sock, .lock and
+//            .pid and daemon.log in it (a long path makes sbx bind the socket
+//            through a shorter link to this folder; the file is still here)
+//   settings <config>/sandboxes/<app>/settings.json
+// DOCKER_SANDBOXES_API points sbx at another daemon, which reads its own
+// settings: sbxEnclave cannot check that one (api).
+// problem says why the place is unknown; "" when it is known.
+function sbxPlaces(env, home) {
+  function get(name) {
+    var v = env ? env[name] : null
+    return v === null || v === undefined ? "" : String(v)
+  }
+  var out = { problem: "", api: get("DOCKER_SANDBOXES_API"), daemonDir: "", socket: "", log: "", settings: "" }
+  var h = String(home || "")
+  var state = get("XDG_STATE_HOME")
+  var config = get("XDG_CONFIG_HOME")
+  var app = get("DOCKER_SANDBOXES_APP_NAME")
+  if (h.charAt(0) !== "/" && (state === "" || config === "")) out.problem = "HOME is not an absolute path"
+  else if (state !== "" && state.charAt(0) !== "/") out.problem = "XDG_STATE_HOME is a relative path"
+  else if (config !== "" && config.charAt(0) !== "/") out.problem = "XDG_CONFIG_HOME is a relative path"
+  else if (app !== "" && !/^[A-Za-z0-9_-]+$/.test(app)) out.problem = "DOCKER_SANDBOXES_APP_NAME is not a name sbx accepts"
+  if (out.problem !== "") return out
+  var appDir = app !== "" ? "sandboxes-" + app : "sandboxes"
+  out.daemonDir = (state !== "" ? state : h + "/.local/state") + "/sandboxes/" + appDir + "/sandboxd"
+  out.socket = out.daemonDir + "/sandboxd.sock"
+  out.log = out.daemonDir + "/daemon.log"
+  out.settings = (config !== "" ? config : h + "/.config") + "/sandboxes/" + appDir + "/settings.json"
+  return out
+}
+
+// ------------------------------------------------------------------ the daemon's presence
+// The daemon (sbx 0.57.0, measured) holds an exclusive lock (flock) on
+// sandboxd.lock for as long as it runs; the kernel lets go of it when the
+// process ends, also when it is killed. Right after taking the lock it
+// writes its PID to sandboxd.pid, then it reads its settings, then it opens
+// sandboxd.sock (about 0.2 s and 0.4 s later). A clean stop removes the
+// socket and the PID file; a killed daemon leaves both behind, but not the
+// lock. SbxService.probeCommand reads the lock's holders from /proc/locks
+// three times: before and after the PID file, and after asking the socket
+// for /daemon/health.
+
+// One read of the lock's holders: their PIDs, sorted; [] when nobody holds
+// it or there is no lock file ("-"); null when /proc/locks could not be read
+// ("?") or the text is anything else.
+function lockHolders(text) {
+  if (text === undefined || text === null) return null
+  var t = String(text).trim()
+  if (t === "-" || t === "") return []
+  var words = t.split(/\s+/)
+  var pids = []
+  for (var i = 0; i < words.length; i++) {
+    if (!/^[1-9][0-9]{0,9}$/.test(words[i])) return null
+    var n = Number(words[i])
+    if (pids.indexOf(n) < 0) pids.push(n)
+  }
+  return pids.sort(function(a, b) { return a - b })
+}
+
+// The poll's output (probeCommand): header lines, the health reply, the
+// settings file, the file's times, split by a record separator line. The
+// settings file may hold the separator itself, so it is everything between
+// the reply and the last part. null when the poll was cut short.
+function parseProbe(text) {
+  var sep = "\n\x1e\n"
+  var parts = String(text || "").split(sep)
+  if (parts.length < 4) return null
+  var head = {}
+  var lines = parts[0].split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var eq = lines[i].indexOf("=")
+    if (eq > 0) head[lines[i].slice(0, eq)] = lines[i].slice(eq + 1)
+  }
+  var keys = ["checked", "dir", "locks1", "pid", "pidtime", "locks2", "curl", "locks3"]
+  for (var k = 0; k < keys.length; k++) if (head[keys[k]] === undefined) return null
+  var pid = String(head.pid).trim()
+  var pidTime = statTime(head.pidtime)
+  var curl = String(head.curl).trim().split(/\s+/)
+  var times = parts[parts.length - 1].split("\n")
+  return {
+    checkedAt: statTime(head.checked),
+    dir: String(head.dir),
+    locks: [lockHolders(head.locks1), lockHolders(head.locks2), lockHolders(head.locks3)],
+    pid: /^[1-9][0-9]{0,9}$/.test(pid) ? Number(pid) : 0,
+    pidTime: pidTime,
+    pidTimeText: pidTime > 0 ? String(head.pidtime).trim() : "",
+    curlExit: /^[0-9]{1,3}$/.test(curl[0] || "") ? Number(curl[0]) : -1,
+    httpCode: /^[0-9]{3}$/.test(curl[1] || "") ? Number(curl[1]) : 0,
+    body: parts[1],
+    settingsText: parts.slice(2, -1).join(sep),
+    // the later of the two ctimes: the file's and, for a symlink, the link's own
+    settingsTime: Math.max(statTime(times[0]), statTime(times[1]))
+  }
+}
+
+// Whether a daemon runs at the place, from one poll (parseProbe):
+//   absent   certain that none runs: its folder is not there, or nobody held
+//            the lock in all three reads and nothing took the connection to
+//            its socket (curl's exit code 7: no socket file, or refused).
+//            And the settings file the poll read is older than the check: a
+//            daemon that starts during the check may read the file before a
+//            change the poll sees. File times come from a coarser clock than
+//            the check's start, so with half a second to spare.
+//   present  the same one process held the lock in all three reads and its
+//            PID file names it: id ("<pid>@<PID file time>") tells this
+//            daemon from any later one, since is when it took the lock.
+//   unknown  anything else: the poll was cut short, /proc/locks could not be
+//            read, the lock changed hands during the poll, lock and PID file
+//            disagree, or something answers on the socket without the lock.
+// why says what made it unknown.
+function daemonPresence(probe) {
+  function unknown(why) { return { presence: "unknown", id: "", since: 0, why: why } }
+  function absent() {
+    if (probe.settingsTime > 0 && !(probe.checkedAt > 0 && probe.settingsTime < probe.checkedAt - 0.5))
+      return unknown("sbx's settings changed during the check")
+    return { presence: "absent", id: "", since: 0, why: "" }
+  }
+  if (!probe) return unknown("the check was cut short")
+  if (probe.dir === "none") return absent()
+  if (probe.dir !== "ok") return unknown("the daemon's folder could not be read")
+  var l = probe.locks
+  if (l[0] === null || l[1] === null || l[2] === null) return unknown("the system's list of file locks could not be read")
+  var a = l[0].join(" ")
+  if (a !== l[1].join(" ") || a !== l[2].join(" ")) return unknown("the daemon started or stopped during the check")
+  if (l[0].length === 0) {
+    if (probe.curlExit === 7) return absent()
+    return unknown(probe.curlExit === 0 ? "something answers on the daemon's socket without holding its lock"
+                   : "the daemon's socket gave no clear answer")
+  }
+  if (l[0].length === 1 && probe.pid > 0 && l[0][0] === probe.pid && probe.pidTime > 0)
+    return { presence: "present", id: probe.pid + "@" + probe.pidTimeText, since: probe.pidTime, why: "" }
+  return unknown("the daemon's lock and its PID file do not match")
+}
+
+// The health reply as the UI shows the daemon: the parsed reply when the
+// daemon answered 200 with a status, else null.
+function healthReply(probe) {
+  if (!probe || probe.curlExit !== 0 || probe.httpCode !== 200) return null
+  var h
+  try { h = JSON.parse(String(probe.body || "")) } catch (e) { return null }
+  return h && typeof h === "object" && !(h instanceof Array) && h.status ? h : null
 }

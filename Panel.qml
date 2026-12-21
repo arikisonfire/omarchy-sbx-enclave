@@ -75,7 +75,8 @@ Panel {
   readonly property string telemetryDocs: "https://docs.docker.com/sandboxes-cli/faq/#what-telemetry-do-the-cli-and-local-daemon-collect"
   property var fileReports: null        // bool from shell.json, null when unknown
   readonly property bool reportsAllowed: fileReports !== null ? fileReports : setting("allowUsageReports", false) === true
-  // The notice's state: "ask", "restart" or "" (no notice), never in demo mode.
+  // The notice's state: "ask", "restart", "check" or "" (no notice), never
+  // in demo mode.
   readonly property string reportsAsk: demoMode || !svc.resolved || !svc.installed || !svc.reportsSettled ? "" : svc.reportsState
   readonly property bool askReports: reportsAsk !== "" && tab !== "guide"
   // sbx 0.57 refuses every command while this is set and the opt-out is not saved
@@ -85,15 +86,17 @@ Panel {
   }
   readonly property string reportsQuestion: svc.reportsState === "restart"
     ? "The daemon reports until it restarts: restart it when you can, or allow sbxEnclave until then."
+    : svc.reportsState === "check"
+    ? "sbxEnclave cannot tell yet whether the daemon has applied the opt-out, so it runs no sbx command for now."
     : "First choose how sbx may report usage to Docker: Turn reports off, or Allow for sbxEnclave."
 
   function turnReportsOff() {
     if (demoMode) { flash("Demo · would run:  " + cmdLine(["settings", "set", "telemetry.disabled", "true"]), false); return }
     var started = svc.turnReportsOff(function(ok, message) {
       if (!ok) { flash("Could not turn the reports off: " + message, true); return }
-      // A stopped daemon reads the setting when it starts, and one that
-      // started while the file said off (quietDaemon) never reported.
-      var quiet = svc.daemon === "stopped" || (svc.daemonSince > 0 && svc.daemonSince === svc.quietDaemon)
+      // A daemon that starts later reads the setting, and one that started
+      // while the file said off (quietDaemon) never reported.
+      var quiet = svc.placeKnown && (svc.daemonPresence === "absent" || (svc.daemonId !== "" && svc.daemonId === svc.quietDaemon))
       flash(quiet ? "Saved: neither sbx nor its daemon report to Docker from now on."
                   : "Saved: sbx commands report nothing from now on. The daemon follows after its next restart.", false)
     })
@@ -103,8 +106,8 @@ Panel {
   // Not saved: holds for the daemon that runs now, until it restarts (which
   // makes it read the saved opt-out) or the shell does.
   function allowUntilRestart() {
-    if (svc.daemonSince <= 0) { flash("sbxEnclave cannot tell which daemon runs. Try again in a moment.", true); return }
-    svc.interimFor = svc.daemonSince
+    if (svc.daemonId === "") { flash("sbxEnclave cannot tell which daemon runs. Try again in a moment.", true); return }
+    svc.interimFor = svc.daemonId
     flash("Allowed until the daemon restarts. It reports each request it gets until then.", false)
   }
 
@@ -112,7 +115,7 @@ Panel {
 
   function setReportsAllowed(on) {
     if (demoMode) { flash("Demo · would " + (on ? "allow usage reports for sbxEnclave" : "ask again about usage reports"), false); return }
-    if (!on) svc.interimFor = 0
+    if (!on) svc.interimFor = ""
     if (!on && !reportsAllowed) { flash("sbxEnclave asks again before it works with usage reports on.", false); return }
     if (reportsProc.running) { flash("Still saving the last change …", false); return }
     reportsProc.allow = on
@@ -588,8 +591,9 @@ Panel {
     if (daemonJob) return appName + " · " + daemonBusy.toLowerCase() + " …"
     if (svc.daemon === "stopped") return appName + " · daemon stopped"
     if (svc.daemon === "unresponsive") return appName + " · the sandbox daemon is not responding"
-    if (reportsAsk === "ask") return appName + " · daemon running · usage reports: your choice, in the popup"
-    if (reportsAsk === "restart") return appName + " · daemon running · usage reports: waiting for a daemon restart"
+    if (reportsAsk === "ask") return appName + (svc.daemon === "running" ? " · daemon running" : "") + " · usage reports: your choice, in the popup"
+    if (reportsAsk === "restart") return appName + (svc.daemon === "running" ? " · daemon running" : "") + " · usage reports: waiting for a daemon restart"
+    if (reportsAsk === "check") return appName + " · usage reports: cannot tell what the daemon does, see the popup"
     if (svc.signedOut && !demoMode) return appName + " · not signed in to Docker"
     var parts = [appName + (demoMode ? " (demo)" : "")]
     parts.push(svc.runningCount + " of " + svc.sandboxes.length + " sandboxes running")
@@ -727,6 +731,7 @@ Panel {
               : root.daemonJob ? root.daemonBusy.toUpperCase() + " · " + root.daemonSeconds + " S"
               : root.svc.daemon === "stopped" ? "DAEMON OFFLINE"
               : root.svc.daemon === "unresponsive" ? "DAEMON NOT RESPONDING"
+              : root.reportsAsk === "check" ? "USAGE REPORTS: DAEMON UNCLEAR"
               : root.svc.daemon === "unknown" ? "CONNECTING"
               : root.reportsAsk === "ask" ? "USAGE REPORTS: YOUR CHOICE"
               : root.reportsAsk === "restart" ? "USAGE REPORTS: RESTART PENDING"

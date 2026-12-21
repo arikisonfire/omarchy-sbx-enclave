@@ -132,9 +132,9 @@ whether the daemon runs.
 - Docker Sandboxes (`sbx`) installed on the host and signed in, see below. Docker
   Desktop and Docker Engine are not needed. Tested with `sbx` 0.57.0.
 
-Everything else it uses ships with Omarchy: `curl`, `jq`, `timeout`, `setpriv`,
-`stat`, `flock`, `wl-copy`, `xdg-open`, `less`, and for the folder chooser
-`python-gobject` and the desktop portal.
+Everything else it uses ships with Omarchy: `bash`, `curl`, `jq`, `timeout`,
+`setpriv`, `stat`, `flock`, `wl-copy`, `xdg-open`, `less`, and for the folder
+chooser `python-gobject` and the desktop portal.
 
 ### Install Docker Sandboxes on Omarchy
 
@@ -312,7 +312,10 @@ files of its own; its settings leave with its entry in the bar.
   without starting a stopped daemon. *Allow for sbxEnclave* keeps Docker's default.
   The daemon reads the setting only when it starts: while a daemon runs that
   started before the setting was saved, sbxEnclave waits until you restart it with
-  `sbx daemon restart` (this stops running sandboxes) or allow it until then.
+  `sbx daemon restart` (this stops running sandboxes) or allow it until then. It
+  counts the daemon as stopped only when it is certain: a daemon that does not
+  answer, answers with nothing usable, or cannot be checked keeps `sbx` shut, and
+  the popup says why.
 - **It writes two settings of its own and one of `sbx`'s.** The lock changes
   `protectedSandboxes` in `shell.json`, and *Allow for sbxEnclave* sets
   `allowUsageReports` there, both with Omarchy's own `omarchy-shell-config` helper
@@ -329,8 +332,19 @@ files of its own; its settings leave with its entry in the bar.
   instead of guessing.
 - Whether the usage reports are off comes from `sbx`'s settings file
   (`~/.config/sandboxes/sandboxes/settings.json`), read without running `sbx`.
-  Whether the daemon has applied it comes from comparing that file's time with the
-  time of the daemon's socket, which the daemon creates when it starts.
+  Only `"telemetry.disabled": true` counts, the form `sbx settings set` writes and
+  `sbx` reads.
+- Whether the daemon has applied it comes from `daemon-probe.sh`, which runs no
+  `sbx`. `sandboxd` holds a lock on `sandboxd.lock` for as long as it runs, and
+  writes its PID to `sandboxd.pid` before it reads its settings. A daemon that
+  holds the lock and took it after the setting was saved has applied it. No daemon
+  runs only when its folder is not there, or nobody holds the lock and its socket
+  refuses connections. Anything in between counts as a daemon that has not
+  applied it.
+- Both are looked up where `sbx` puts them for the shell's environment
+  (`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `DOCKER_SANDBOXES_APP_NAME`). With
+  `DOCKER_SANDBOXES_API` set, `sbx` uses another daemon, which reads its own
+  settings, so sbxEnclave cannot tell whether it reports and asks you instead.
 - Everything else goes through the `sbx` command line: `inspect`, `policy`, `secret`,
   `template`, `mcp`, `prune --dry-run`, `diagnose`, and the actions you click.
 - Agent terminals open with the window class `org.omarchy.sbx.<agent>`, for
