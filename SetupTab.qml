@@ -193,6 +193,84 @@ Item {
         }
       }
 
+      // ============================================================ usage reports
+      // What sbx's settings say about Docker's usage reports, and the user's
+      // choice for sbxEnclave. While sbx may not run, the popup shows
+      // UsageNotice in place of this tab, so here the reports are off or the
+      // user allowed them (for good, or until the daemon restarts).
+      HudHeader {
+        id: reportsHeader
+        // off: saved, and the daemon follows it; pending: saved, the daemon
+        // still reports (allowed for good or until it restarts); allowed: the
+        // reports are on and allowed (demo mode shows off)
+        readonly property string view: root.panel.demoMode ? "off"
+          : root.svc.telemetry === "off" ? (root.svc.daemonQuiet ? "off" : "pending") : "allowed"
+        width: parent.width
+        text: "Usage reports"
+        trailing: view === "off" ? "off" : view === "pending" ? "off · restart pending" : "on · allowed"
+        trailingAlert: view !== "off"
+        foreground: root.panel.fg
+        accent: root.panel.accent
+        urgent: root.panel.urgent
+        fontFamily: root.panel.ff
+      }
+
+      Item {
+        width: parent.width
+        implicitHeight: Math.max(reportsText.implicitHeight, reportsButtons.implicitHeight)
+
+        Text {
+          id: reportsText
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(4)
+          anchors.right: reportsButtons.left
+          anchors.rightMargin: Style.space(10)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          wrapMode: Text.WordWrap
+          text: reportsHeader.view === "off"
+            ? "telemetry.disabled is saved, and the daemon started with it or is stopped: neither sbx commands nor the daemon report to Docker."
+            : reportsHeader.view === "pending"
+            ? "sbx commands report nothing. The daemon started before the setting was saved and reports each request until it restarts" + (root.svc.interimAllowed && !root.panel.reportsAllowed ? "; you allowed that until then." : ".")
+            : "You allowed sbxEnclave to work with Docker's usage reports on: sbx reports each command with your Docker account ID, and the daemon each request."
+          color: root.panel.dim
+          font.family: root.panel.ff
+          font.pixelSize: Style.font.caption
+        }
+        Row {
+          id: reportsButtons
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(6)
+          Button {
+            visible: root.svc.telemetry !== "off" && !root.panel.demoMode
+            enabled: !root.svc.optingOut
+            opacity: enabled ? 1 : 0.45
+            text: enabled ? "Turn off" : "Saving …"
+            iconText: root.panel.icons.shield
+            bordered: true
+            foreground: root.panel.fg
+            fontFamily: root.panel.ff
+            fontSize: Style.font.caption
+            tooltipText: "sbx settings set telemetry.disabled true"
+            onClicked: root.panel.turnReportsOff()
+          }
+          Button {
+            visible: (root.panel.reportsAllowed || root.svc.interimAllowed) && !root.panel.demoMode
+            enabled: !root.panel.savingReports
+            opacity: enabled ? 1 : 0.45
+            text: "Ask again"
+            iconText: root.panel.icons.cancel
+            bordered: true
+            foreground: root.panel.fg
+            fontFamily: root.panel.ff
+            fontSize: Style.font.caption
+            tooltipText: "Takes back your Allow"
+            onClicked: root.panel.setReportsAllowed(false)
+          }
+        }
+      }
+
       // ============================================================ health
       Item {
         width: parent.width

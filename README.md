@@ -122,17 +122,19 @@ click away:
 | dimmed | the daemon is stopped, you are not signed in to Docker, or `sbx` is not installed |
 
 Left click opens the popup, middle click refreshes, and right click opens Launch,
-or Network when a request is waiting.
+or Network when a request is waiting. Until you have chosen how `sbx` may report
+usage (see [Security and privacy](#security-and-privacy)), the icon shows only
+whether the daemon runs.
 
 ## Requirements
 
 - Omarchy with the Quickshell-based shell (Omarchy Quattro)
 - Docker Sandboxes (`sbx`) installed on the host and signed in, see below. Docker
-  Desktop and Docker Engine are not needed. Tested with `sbx` 0.55.0 and 0.57.0.
+  Desktop and Docker Engine are not needed. Tested with `sbx` 0.57.0.
 
 Everything else it uses ships with Omarchy: `curl`, `jq`, `timeout`, `setpriv`,
-`flock`, `wl-copy`, `xdg-open`, `less`, and for the folder chooser `python-gobject`
-and the desktop portal.
+`stat`, `flock`, `wl-copy`, `xdg-open`, `less`, and for the folder chooser
+`python-gobject` and the desktop portal.
 
 ### Install Docker Sandboxes on Omarchy
 
@@ -167,20 +169,24 @@ The icon appears in the right section of the bar.
 
 ## Getting started
 
-1. **Start a sandbox.** Right-click the `sbx` icon to open *Launch*. Pick the
+1. **Choose about usage reports.** `sbx` reports usage to Docker unless you turn
+   that off. The first time you open the popup, sbxEnclave asks: *Turn reports
+   off* saves Docker's opt-out for every `sbx` call, *Allow for sbxEnclave* keeps
+   Docker's default. Until you choose, sbxEnclave runs no `sbx` command.
+2. **Start a sandbox.** Right-click the `sbx` icon to open *Launch*. Pick the
    project folder and the agent, then click *Launch*. The agent opens in a
    terminal. The first start of an agent takes longer while `sbx` downloads its
    image.
-2. **Come back to it.** Left-click the icon. Each sandbox is a card on
+3. **Come back to it.** Left-click the icon. Each sandbox is a card on
    *Sandboxes*: *Open agent* (`o`) brings the agent back, *Shell* (`s`) opens a
    shell inside, and *Stop* ends it when you are done.
-3. **Answer the network.** When the icon turns red, an agent wants a host your
+4. **Answer the network.** When the icon turns red, an agent wants a host your
    policy does not allow. Right-click the icon to open *Network*: *Allow* lets
    that sandbox reach the host from now on, *Dismiss* keeps it blocked, and
    *Block* adds a deny rule for the sandbox that asked.
-4. **Protect the sandbox you rely on.** Click the lock on its card, or press `p`.
+5. **Protect the sandbox you rely on.** Click the lock on its card, or press `p`.
    sbxEnclave then never stops, removes or prunes it.
-5. **Tidy up now and then.** *Setup → Clean up* removes stopped sandboxes and
+6. **Tidy up now and then.** *Setup → Clean up* removes stopped sandboxes and
    everything installed inside them. Your project folders and protected sandboxes
    stay.
 
@@ -228,6 +234,7 @@ The settings live on the widget's entry in `~/.config/omarchy/shell.json`:
 | --- | --- |
 | `refreshSeconds` | How often the bar icon checks the daemon while the popup is closed, 5 to 300 seconds (default 15) |
 | `protectedSandboxes` | Sandboxes that sbxEnclave never stops, removes or prunes, comma separated. The lock on a card edits this list. |
+| `allowUsageReports` | `true` once you click *Allow for sbxEnclave*: sbxEnclave then works while `sbx`'s usage reports are on. *Setup → Usage reports → Ask again* removes it. |
 
 ## Commands
 
@@ -291,15 +298,26 @@ files of its own; its settings leave with its entry in the bar.
   seconds (every 3 while the popup is open), the sandbox list once a minute (every
   10 seconds while the popup is open). The `sbx` command runs only for actions and
   for the data a tab shows, and those results are kept for a short while.
-- **Usage reports follow your `sbx` setting.** Up to 1.2.1, sbxEnclave turned off
-  `sbx`'s usage reports for its own calls with `SBX_NO_TELEMETRY=1`. `sbx` 0.57
-  retired that variable: while it is set, commands fail until the opt-out is
-  saved. So sbxEnclave no longer sets it. To turn the reports off for every `sbx`
-  call, sbxEnclave's included, run `sbx settings set telemetry.disabled true` once
-  and then `sbx daemon restart`, which stops running sandboxes.
-- **It writes one setting.** The lock changes `protectedSandboxes` in `shell.json`,
-  with Omarchy's own `omarchy-shell-config` helper and the same file lock Omarchy
-  uses.
+- **Usage reports only after you choose.** `sbx` reports usage to Docker unless
+  you turn that off: the command line reports each command it runs, with your
+  Docker account ID when you are signed in, and the daemon reports each request it
+  gets, the bar icon's reads included (measured with `sbx` 0.57.0; see Docker's
+  [FAQ](https://docs.docker.com/sandboxes-cli/faq/#what-telemetry-do-the-cli-and-local-daemon-collect)).
+  Up to 1.2.1, sbxEnclave turned the command line's reports off for its own calls
+  with `SBX_NO_TELEMETRY=1`, which `sbx` 0.57 retired. So until you choose in the
+  popup, sbxEnclave runs no `sbx` command and asks the daemon only for its health,
+  which the daemon does not report. *Turn reports off* saves `telemetry.disabled`
+  for every `sbx` call, like `sbx settings set telemetry.disabled true`; it sets
+  `SBX_NO_TELEMETRY=1` on this one command, so that `sbx` writes the setting
+  without starting a stopped daemon. *Allow for sbxEnclave* keeps Docker's default.
+  The daemon reads the setting only when it starts: while a daemon runs that
+  started before the setting was saved, sbxEnclave waits until you restart it with
+  `sbx daemon restart` (this stops running sandboxes) or allow it until then.
+- **It writes two settings of its own and one of `sbx`'s.** The lock changes
+  `protectedSandboxes` in `shell.json`, and *Allow for sbxEnclave* sets
+  `allowUsageReports` there, both with Omarchy's own `omarchy-shell-config` helper
+  and the same file lock Omarchy uses. *Turn reports off* saves `sbx`'s
+  `telemetry.disabled` through `sbx settings set`.
 - Every call has a timeout, and a call still running when the shell restarts is
   ended with it.
 
@@ -309,6 +327,10 @@ files of its own; its settings leave with its entry in the bar.
   (`/daemon/health`, `/sandbox`, `/user-prompts`). This API is not documented by
   Docker, so a future `sbx` release may change it; sbxEnclave then shows the error
   instead of guessing.
+- Whether the usage reports are off comes from `sbx`'s settings file
+  (`~/.config/sandboxes/sandboxes/settings.json`), read without running `sbx`.
+  Whether the daemon has applied it comes from comparing that file's time with the
+  time of the daemon's socket, which the daemon creates when it starts.
 - Everything else goes through the `sbx` command line: `inspect`, `policy`, `secret`,
   `template`, `mcp`, `prune --dry-run`, `diagnose`, and the actions you click.
 - Agent terminals open with the window class `org.omarchy.sbx.<agent>`, for

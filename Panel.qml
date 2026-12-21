@@ -61,8 +61,84 @@ Panel {
     panelOpen: root.opened
     refreshSeconds: Number(root.setting("refreshSeconds", 15)) || 15
     demo: root.demoMode
+    reportsAllowed: root.reportsAllowed
   }
   readonly property var svc: sbxService
+
+  // ------------------------------------------------------------------ usage reports
+  // sbx and its daemon report to Docker unless telemetry.disabled is saved
+  // and the daemon started with it (SbxService). Until then, or until the
+  // user allows the reports for sbxEnclave, every tab but Guide shows
+  // UsageNotice instead, no sbx command runs and the poll reads only the
+  // daemon's health. allowUsageReports is read from shell.json like
+  // protectedSandboxes (see protectedFile below); usage-reports.sh writes it.
+  readonly property string telemetryDocs: "https://docs.docker.com/sandboxes-cli/faq/#what-telemetry-do-the-cli-and-local-daemon-collect"
+  property var fileReports: null        // bool from shell.json, null when unknown
+  readonly property bool reportsAllowed: fileReports !== null ? fileReports : setting("allowUsageReports", false) === true
+  // The notice's state: "ask", "restart" or "" (no notice), never in demo mode.
+  readonly property string reportsAsk: demoMode || !svc.resolved || !svc.installed || !svc.reportsSettled ? "" : svc.reportsState
+  readonly property bool askReports: reportsAsk !== "" && tab !== "guide"
+  // sbx 0.57 refuses every command while this is set and the opt-out is not saved
+  readonly property bool noTelemetryEnv: {
+    var v = Quickshell.env("SBX_NO_TELEMETRY")
+    return v !== null && v !== undefined
+  }
+  readonly property string reportsQuestion: svc.reportsState === "restart"
+    ? "The daemon reports until it restarts: restart it when you can, or allow sbxEnclave until then."
+    : "First choose how sbx may report usage to Docker: Turn reports off, or Allow for sbxEnclave."
+
+  function turnReportsOff() {
+    if (demoMode) { flash("Demo · would run:  " + cmdLine(["settings", "set", "telemetry.disabled", "true"]), false); return }
+    var started = svc.turnReportsOff(function(ok, message) {
+      if (!ok) { flash("Could not turn the reports off: " + message, true); return }
+      // A stopped daemon reads the setting when it starts, and one that
+      // started while the file said off (quietDaemon) never reported.
+      var quiet = svc.daemon === "stopped" || (svc.daemonSince > 0 && svc.daemonSince === svc.quietDaemon)
+      flash(quiet ? "Saved: neither sbx nor its daemon report to Docker from now on."
+                  : "Saved: sbx commands report nothing from now on. The daemon follows after its next restart.", false)
+    })
+    if (!started) flash("Still saving …", false)
+  }
+
+  // Not saved: holds for the daemon that runs now, until it restarts (which
+  // makes it read the saved opt-out) or the shell does.
+  function allowUntilRestart() {
+    if (svc.daemonSince <= 0) { flash("sbxEnclave cannot tell which daemon runs. Try again in a moment.", true); return }
+    svc.interimFor = svc.daemonSince
+    flash("Allowed until the daemon restarts. It reports each request it gets until then.", false)
+  }
+
+  readonly property bool savingReports: reportsProc.running
+
+  function setReportsAllowed(on) {
+    if (demoMode) { flash("Demo · would " + (on ? "allow usage reports for sbxEnclave" : "ask again about usage reports"), false); return }
+    if (!on) svc.interimFor = 0
+    if (!on && !reportsAllowed) { flash("sbxEnclave asks again before it works with usage reports on.", false); return }
+    if (reportsProc.running) { flash("Still saving the last change …", false); return }
+    reportsProc.allow = on
+    reportsProc.command = ["bash", pluginDir + "usage-reports.sh", on ? "allow" : "ask"]
+    reportsProc.running = true
+  }
+
+  Process {
+    id: reportsProc
+    property bool allow: false
+    stderr: StdioCollector { id: reportsErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        protectedFile.reload()
+        root.flash(reportsProc.allow ? "Allowed: sbxEnclave works with Docker's usage reports on. Setup takes it back."
+                                     : "sbxEnclave asks again before it works with usage reports on.", false)
+      } else root.flash("Could not save the choice: " + (Sbx.errorLine(reportsErr.text) || "exit code " + exitCode), true)
+    }
+  }
+
+  // The tab that was waiting for the choice reads its data once sbx may run
+  // (later, not inside the poll's onExited that changed it).
+  Connections {
+    target: sbxService
+    function onCliAllowedChanged() { if (sbxService.cliAllowed) Qt.callLater(root.loadForTab) }
+  }
 
   // ------------------------------------------------------------------ view state
   property string tab: "sandboxes"
@@ -152,8 +228,11 @@ Panel {
     path: root.home + "/.config/omarchy/shell.json"
     watchChanges: true
     printErrors: false
-    onLoaded: root.fileProtected = Sbx.protectedSetting(text(), root.pluginId, "io.github.arikisonfire.bar-folder")
-    onLoadFailed: root.fileProtected = null
+    onLoaded: {
+      root.fileProtected = Sbx.protectedSetting(text(), root.pluginId, "io.github.arikisonfire.bar-folder")
+      root.fileReports = Sbx.reportsSetting(text(), root.pluginId, "io.github.arikisonfire.bar-folder")
+    }
+    onLoadFailed: { root.fileProtected = null; root.fileReports = null }
     onFileChanged: reload()
   }
 
@@ -225,14 +304,17 @@ Panel {
       else flash((o.fail || "Failed") + ": " + message, true)
       if (o.after) o.after(success)
     })
-    if (!started && !svc.demo) flash("Still working on the last request…", false)
+    if (!started && !svc.demo) flash(svc.cliAllowed ? "Still working on the last request…" : reportsQuestion, !svc.cliAllowed)
   }
 
   // Terminal windows: "tile" opens a tiled TUI window, "float" a floating one
   // that waits for a key when the command ends. A tiled agent terminal gets a
   // per-agent window class (see Sbx.terminalAppId).
+  // Returns whether the terminal was opened: not while usage reports are
+  // undecided, because the terminal would run sbx with them on.
   function terminal(args, mode, agentId) {
-    if (demoMode) { flash("Demo · would open a terminal:  " + cmdLine(args), false); return }
+    if (demoMode) { flash("Demo · would open a terminal:  " + cmdLine(args), false); return false }
+    if (!svc.cliAllowed) { flash(reportsQuestion, true); return false }
     if (mode === "float") shellFloat(cmdLine(args))
     else {
       var appId = Sbx.terminalAppId(agentId)
@@ -242,6 +324,7 @@ Panel {
     }
     // signing in, storing a key or the dashboard change what the tabs show
     if (["login", "secret", "tui"].indexOf(String(args[0])) >= 0) svc.invalidate()
+    return true
   }
 
   // Gives the keyboard back to the popup, e.g. after the field that had it
@@ -257,9 +340,8 @@ Panel {
     var path = (sandbox.workspaces || []).length ? Sbx.splitMount(sandbox.workspaces[0]).path : ""
     if (kind === "attach" || kind === "shell") {
       // `sbx exec` starts a stopped sandbox first, just like `sbx run`
-      terminal(kind === "attach" ? ["run", "--name", name] : ["exec", "-it", name, "bash"], "tile",
-               kind === "attach" ? sandbox.agent : "shell")
-      if (demoMode) return
+      if (!terminal(kind === "attach" ? ["run", "--name", name] : ["exec", "-it", name, "bash"], "tile",
+                    kind === "attach" ? sandbox.agent : "shell")) return
       // "Starting" until the list says it runs; the service reads the list
       // on every poll meanwhile (SbxService.starting)
       if (sandbox.status !== "running") svc.setJob("attach:" + name, { since: Date.now(), last: "" })
@@ -333,7 +415,7 @@ Panel {
       setTab("sandboxes")
       sandboxesTab.expandName(name)
     }, stopAfter)
-    if (!started) flash("Still creating " + svc.createName + " …", false)
+    if (!started) flash(svc.cliAllowed ? "Still creating " + svc.createName + " …" : reportsQuestion, !svc.cliAllowed)
   }
 
 
@@ -506,6 +588,8 @@ Panel {
     if (daemonJob) return appName + " · " + daemonBusy.toLowerCase() + " …"
     if (svc.daemon === "stopped") return appName + " · daemon stopped"
     if (svc.daemon === "unresponsive") return appName + " · the sandbox daemon is not responding"
+    if (reportsAsk === "ask") return appName + " · daemon running · usage reports: your choice, in the popup"
+    if (reportsAsk === "restart") return appName + " · daemon running · usage reports: waiting for a daemon restart"
     if (svc.signedOut && !demoMode) return appName + " · not signed in to Docker"
     var parts = [appName + (demoMode ? " (demo)" : "")]
     parts.push(svc.runningCount + " of " + svc.sandboxes.length + " sandboxes running")
@@ -572,6 +656,7 @@ Panel {
         if (keys.editing) return
         var n = "12345".indexOf(event.text)
         if (n >= 0 && event.text !== "") { root.setTab(root.tabOrder[n]); event.accepted = true; return }
+        if (root.askReports) return
         if (root.tab === "sandboxes") {
           if (event.key === Qt.Key_Down || event.text === "j") { sandboxesTab.move(1); event.accepted = true }
           else if (event.key === Qt.Key_Up || event.text === "k") { sandboxesTab.move(-1); event.accepted = true }
@@ -643,6 +728,8 @@ Panel {
               : root.svc.daemon === "stopped" ? "DAEMON OFFLINE"
               : root.svc.daemon === "unresponsive" ? "DAEMON NOT RESPONDING"
               : root.svc.daemon === "unknown" ? "CONNECTING"
+              : root.reportsAsk === "ask" ? "USAGE REPORTS: YOUR CHOICE"
+              : root.reportsAsk === "restart" ? "USAGE REPORTS: RESTART PENDING"
               : root.svc.signedOut ? "NOT SIGNED IN TO DOCKER"
               : root.svc.runningCount + " RUNNING · " + root.svc.sandboxes.length + " TOTAL" + (root.svc.approvals.length ? " · " + root.svc.approvals.length + " WAITING" : "")
             color: root.daemonJob && root.svc.installed ? root.accent
@@ -742,31 +829,36 @@ Panel {
         SandboxesTab {
           id: sandboxesTab
           anchors.fill: parent
-          visible: root.tab === "sandboxes"
+          visible: root.tab === "sandboxes" && !root.askReports
           panel: root
         }
         LaunchTab {
           id: launchTab
           anchors.fill: parent
-          visible: root.tab === "launch"
+          visible: root.tab === "launch" && !root.askReports
           panel: root
         }
         NetworkTab {
           id: networkTab
           anchors.fill: parent
-          visible: root.tab === "network"
+          visible: root.tab === "network" && !root.askReports
           panel: root
         }
         SetupTab {
           id: setupTab
           anchors.fill: parent
-          visible: root.tab === "setup"
+          visible: root.tab === "setup" && !root.askReports
           panel: root
         }
         GuideTab {
           id: guideTab
           anchors.fill: parent
           visible: root.tab === "guide"
+          panel: root
+        }
+        UsageNotice {
+          anchors.fill: parent
+          visible: root.askReports
           panel: root
         }
       }

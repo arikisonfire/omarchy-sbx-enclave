@@ -422,12 +422,12 @@ function linkify(text) {
 }
 
 // ------------------------------------------------------------------ settings
-// The protectedSandboxes value in the text of shell.json, looked up where
-// protect.sh writes it: on the widget's own bar entry, else in Bar Folder's
-// widgetSettings when the widget sits in the folder. null when the text does
-// not parse or no entry holds the widget, so the caller can fall back to the
-// settings the bar handed in.
-function protectedSetting(text, pluginId, folderId) {
+// The widget's settings in the text of shell.json, looked up where
+// protect.sh and usage-reports.sh write them: on the widget's own bar entry,
+// else in Bar Folder's widgetSettings when the widget sits in the folder.
+// null when the text does not parse or no entry holds the widget, so the
+// caller can fall back to the settings the bar handed in.
+function entrySettings(text, pluginId, folderId) {
   var config
   try { config = JSON.parse(String(text || "")) } catch (e) { return null }
   var layout = config && config.bar && config.bar.layout
@@ -446,8 +446,48 @@ function protectedSetting(text, pluginId, folderId) {
         folder = (e.widgetSettings && e.widgetSettings[pluginId]) || {}
     }
   }
-  var entry = own !== null ? own : folder
+  return own !== null ? own : folder
+}
+
+// The protectedSandboxes value: a string, "" when unset, null as above.
+function protectedSetting(text, pluginId, folderId) {
+  var entry = entrySettings(text, pluginId, folderId)
   if (entry === null) return null
   var value = entry.protectedSandboxes
   return value === undefined || value === null ? "" : String(value)
+}
+
+// The allowUsageReports choice: true only for the JSON value true, which
+// usage-reports.sh writes after the user chose it in the popup; false when
+// unset or anything else; null as above.
+function reportsSetting(text, pluginId, folderId) {
+  var entry = entrySettings(text, pluginId, folderId)
+  if (entry === null) return null
+  return entry.allowUsageReports === true
+}
+
+// ------------------------------------------------------------------ usage reports
+// What sbx's settings file says about Docker's usage reports. `sbx settings
+// set` keeps its overrides in settings.json as one JSON object with dotted
+// keys ({"telemetry.disabled": true}). "off" when telemetry.disabled is
+// true; "on" when it is false or not set, which is Docker's default;
+// "unknown" when the text is not a JSON object or the value not a boolean.
+function telemetrySetting(text) {
+  var config
+  try { config = JSON.parse(String(text || "")) } catch (e) { return "unknown" }
+  if (!config || typeof config !== "object" || config instanceof Array) return "unknown"
+  var value = config["telemetry.disabled"]
+  if (value === undefined && config.telemetry && typeof config.telemetry === "object") value = config.telemetry.disabled
+  if (value === undefined || value === null || value === false) return "on"
+  return value === true ? "off" : "unknown"
+}
+
+// A time as stat prints it (%.9Y: seconds since the epoch, with or without
+// a fraction); 0 when the text holds none, which is what stat leaves for a
+// file that is not there.
+function statTime(text) {
+  var t = String(text || "").trim().split("\n")[0].trim()
+  if (!/^[0-9]+(\.[0-9]+)?$/.test(t)) return 0
+  var n = Number(t)
+  return isFinite(n) && n > 0 ? n : 0
 }

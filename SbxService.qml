@@ -26,6 +26,19 @@ import "DemoData.js" as DemoData
 //
 // A missing or refusing socket means the daemon is down; the poll never
 // starts it: a bar widget must not keep a VM daemon alive on its own.
+//
+// sbx reports usage to Docker unless its setting telemetry.disabled is saved
+// (Docker's default is on; measured with sbx 0.57.0): the CLI reports each
+// command it runs (the command, whether it worked, how long it took, the OS
+// and the signed-in Docker account ID), and the daemon each request on its
+// socket except GET /daemon/health, the poll's other reads and the requests
+// of every CLI command included. The CLI follows a saved opt-out at once,
+// the daemon only from its next start. Up to 1.2.1 the plugin turned the
+// CLI's reports off for its own calls with SBX_NO_TELEMETRY=1; sbx 0.57
+// retired the variable and left no switch for a single call. So until the
+// reports are off for both, or the user lets sbxEnclave work with them on,
+// nothing here runs sbx or reads more from the socket than the daemon's
+// health (cliAllowed; the popup asks, see UsageNotice).
 Item {
   id: svc
 
@@ -53,6 +66,61 @@ Item {
   property string error: ""
   // The daemon answers but refuses until you sign in to Docker (`sbx login`).
   property bool signedOut: false
+
+  // ---------------------------------------------------------------- usage reports
+  // telemetry: what sbx's settings file says (Sbx.telemetrySetting), read
+  // without running sbx: off | on | unknown, pending before the first read.
+  // The file holds sbx's overrides only, so a missing one means the reports
+  // are on (Docker's default).
+  // settingsSince, daemonSince: when that file last changed (its ctime,
+  // which a rename or `touch` moves forward too) and when the daemon at
+  // `socket` started (the mtime of its socket, made when it starts), in
+  // seconds since the epoch; -1 before the first poll, 0 for a file that is
+  // not there. Every poll reads all three in one process (healthCommand), so
+  // they always belong together.
+  readonly property string configHome: {
+    var x = Quickshell.env("XDG_CONFIG_HOME")
+    return x && String(x).charAt(0) === "/" ? String(x) : home + "/.config"
+  }
+  readonly property string settingsFile: configHome + "/sandboxes/sandboxes/settings.json"
+  property string settingsText: ""
+  property double settingsSince: -1
+  property double daemonSince: -1
+  readonly property string telemetry: settingsSince < 0 ? "pending"
+    : settingsSince === 0 ? "on" : Sbx.telemetrySetting(settingsText)
+
+  // The user's choice in the popup: allowUsageReports in shell.json (the
+  // panel hands it in), or "Allow until the daemon restarts", which holds
+  // for the daemon that runs now (its daemonSince) and is not saved.
+  property bool reportsAllowed: false
+  property double interimFor: 0
+  readonly property bool interimAllowed: interimFor > 0 && interimFor === daemonSince
+
+  // The daemon reads telemetry.disabled when it starts, so it reports
+  // nothing only when it started after the setting was saved, or when it is
+  // not running (it reads the setting at its next start). One that started
+  // while the file said off stays quiet until it stops, whatever the file
+  // says later: the poll remembers it by its start (quietDaemon), so that a
+  // later save, of another setting or of the opt-out again, asks for no
+  // restart.
+  property double quietDaemon: 0
+  readonly property bool daemonQuiet: daemon === "stopped"
+    || (daemonSince > 0 && (daemonSince === quietDaemon || (settingsSince > 0 && daemonSince > settingsSince)))
+  // "" lets sbx run. "ask": the reports are on (or the setting is unknown)
+  // and the user has not chosen. "restart": telemetry.disabled is saved, but
+  // the daemon that runs started before that and still reports.
+  readonly property string reportsState: reportsAllowed ? ""
+    : telemetry !== "off" ? "ask" : daemonQuiet || interimAllowed ? "" : "restart"
+  readonly property bool cliAllowed: reportsState === ""
+  // Enough is known to tell which: the setting read, the daemon checked, and
+  // with the opt-out saved and a daemon up, the daemon's start read too.
+  readonly property bool reportsSettled: telemetry !== "pending" && daemon !== "unknown"
+    && !(telemetry === "off" && daemon !== "stopped" && daemonSince < 0)
+
+  // Once sbx may run, the list and the approvals are read right away. Later,
+  // not at once: the change can come from inside the poll's own onExited,
+  // where Quickshell already counts that process as stopped.
+  onCliAllowedChanged: if (cliAllowed && autoPoll && !demo) Qt.callLater(svc.refresh)
 
   readonly property int runningCount: {
     var n = 0
@@ -163,13 +231,22 @@ Item {
   // command except `version` fails until the opt-out is saved. The opt-out is
   // now the setting telemetry.disabled (`sbx settings set telemetry.disabled
   // true`), and it covers these calls too.
+  //
+  // Every sbx command of the service is built here or in batch(), except the
+  // opt-out itself (turnReportsOff). While cliAllowed is false they hand out
+  // `refused`, which runs no sbx, so a call that slips past its own check
+  // still reports nothing.
+  readonly property var refused: ["false"]
+
   function timed(seconds, argv) {
+    if (!svc.cliAllowed) return svc.refused
     return ["timeout", "-k", "3", String(seconds)].concat(guard, [svc.sbx], argv)
   }
 
   // Several sbx calls in one process, outputs split by a record separator
   // line. calls: argv arrays; every word is shell-quoted, the sbx path is $1.
   function batch(seconds, calls) {
+    if (!svc.cliAllowed) return svc.refused
     var script = calls.map(function(argv) {
       return 'setpriv --pdeathsig KILL -- "$1" ' + argv.map(Sbx.shellWord).join(" ")
     }).join("; printf '\\n\\x1e\\n'; ")
@@ -188,8 +265,32 @@ Item {
     return ["timeout", "-k", "3", String(seconds)].concat(guard, ["bash", "-c", script, "sbx-enclave", svc.socket])
   }
 
+  // The poll's own reads, in one process: the daemon's health, the one
+  // request the daemon does not report, then the start of the daemon (its
+  // socket), sbx's settings file and the time that file last changed
+  // (telemetry, daemonQuiet). The file is read after the daemon's start and
+  // before its own time, so a save or a restart in between makes it look
+  // newer, never older. Outputs split like batch(); $1 is the socket, $2 the
+  // settings file. Like api(), it keeps no exit status of curl; onExited
+  // tells a stuck daemon by curl's message.
+  readonly property var healthCommand: ["timeout", "-k", "3", "10"].concat(guard, ["bash", "-c",
+    "setpriv --pdeathsig KILL -- curl -sS --max-time 6 --unix-socket \"$1\" http://localhost/daemon/health"
+      + "; printf '\\n\\x1e\\n'; stat -L -c %.9Y -- \"$1\" 2>/dev/null"
+      + "; printf '\\n\\x1e\\n'; { [ -f \"$2\" ] && head -c 65536 -- \"$2\"; } 2>/dev/null"
+      + "; printf '\\n\\x1e\\n'; stat -L -c %.9Z -- \"$2\" 2>/dev/null; true",
+    "sbx-enclave", svc.socket, svc.settingsFile])
+
   function parseJson(text) {
     try { return JSON.parse(String(text || "")) } catch (e) { return null }
+  }
+
+  // What the daemon listed goes while it may not be read (see cliAllowed).
+  function clearList() {
+    if (sandboxes.length) sandboxes = []
+    if (approvals.length) approvals = []
+    signedOut = false
+    listAt = 0
+    listDue = true
   }
 
   // ------------------------------------------------------------------ inspect queue
@@ -202,7 +303,7 @@ Item {
   readonly property int inspectMaxAge: 15000
 
   function inspect(name) {
-    if (demo || !name || Sbx.nameProblem(name) !== "" || inspectQueue.indexOf(name) >= 0) return
+    if (demo || !cliAllowed || !name || Sbx.nameProblem(name) !== "" || inspectQueue.indexOf(name) >= 0) return
     if (fresh(inspectedAt[name] || 0, inspectMaxAge)) return
     inspectQueue = inspectQueue.concat([name])
     if (!inspectProc.running) nextInspect()
@@ -216,7 +317,7 @@ Item {
   }
 
   function nextInspect() {
-    if (inspectQueue.length === 0 || daemon !== "running") { inspectQueue = []; return }
+    if (inspectQueue.length === 0 || daemon !== "running" || !cliAllowed) { inspectQueue = []; return }
     inspectProc.target = inspectQueue[0]
     inspectQueue = inspectQueue.slice(1)
     inspectProc.running = true
@@ -265,7 +366,7 @@ Item {
   property bool versionAsked: false
 
   function loadVersion() {
-    if (demo || versionAsked || !resolved || !installed) return
+    if (demo || versionAsked || !resolved || !installed || !cliAllowed) return
     versionAsked = true
     versionProc.running = true
   }
@@ -286,13 +387,24 @@ Item {
   // when the daemon does not answer in time.
   Process {
     id: daemonProc
-    command: svc.api(10, [{ path: "/daemon/health", seconds: 6 }])
+    command: svc.healthCommand
     stdout: StdioCollector { id: daemonOut; waitForEnd: true }
     stderr: StdioCollector { id: daemonErr; waitForEnd: true }
     onExited: function(exitCode) {
       if (svc.demo) return
-      var h = svc.parseJson(daemonOut.text)
+      var parts = String(daemonOut.text || "").split("\n\x1e\n")
+      var h = svc.parseJson(parts[0])
       var err = String(daemonErr.text || "")
+      // The daemon's start and the settings, unless the process was cut
+      // short. The file sits between the two times and may hold the
+      // separator itself, so its time is taken from the end.
+      if (parts.length >= 4) {
+        svc.daemonSince = Sbx.statTime(parts[1])
+        svc.settingsText = parts.slice(2, -1).join("\n\x1e\n")
+        svc.settingsSince = Sbx.statTime(parts[parts.length - 1])
+        if (svc.telemetry === "off" && svc.settingsSince > 0 && svc.daemonSince > svc.settingsSince)
+          svc.quietDaemon = svc.daemonSince
+      }
       if (h && h.status) {
         svc.daemon = "running"
         if (h.version) svc.serverVersion = String(h.version)
@@ -302,6 +414,8 @@ Item {
         svc.daemon = "stopped"
       }
       if (svc.daemon === "running") {
+        // The daemon reports /sandbox and /user-prompts: not before the choice.
+        if (!svc.cliAllowed) { svc.clearList(); return }
         var withList = svc.listDue || !svc.fresh(svc.listAt, svc.listMaxAge)
         var calls = [{ path: "/user-prompts", seconds: 2, stream: true }]
         if (withList) calls.unshift({ path: "/sandbox", seconds: 10 })
@@ -313,7 +427,7 @@ Item {
         svc.approvals = []
         svc.signedOut = false
         svc.listAt = 0
-        if (svc.daemon === "stopped" && !svc.fresh(svc.infoAskedAt, svc.infoCooldown) && !infoProc.running) {
+        if (svc.daemon === "stopped" && svc.cliAllowed && !svc.fresh(svc.infoAskedAt, svc.infoCooldown) && !infoProc.running) {
           svc.infoAskedAt = Date.now(); infoProc.running = true
         }
       }
@@ -409,7 +523,7 @@ Item {
 
   function loadPolicy(force) {
     if (!force && fresh(policyAt, policyMaxAge)) return
-    if (!demo && daemon === "running" && !policyProc.running) policyProc.running = true
+    if (!demo && cliAllowed && daemon === "running" && !policyProc.running) policyProc.running = true
   }
 
   Process {
@@ -445,7 +559,7 @@ Item {
   function loadCatalog(force) {
     loadVersion()
     if (!force && fresh(catalogAt, catalogMaxAge)) return
-    if (!demo && daemon === "running" && !catalogProc.running) catalogProc.running = true
+    if (!demo && cliAllowed && daemon === "running" && !catalogProc.running) catalogProc.running = true
   }
 
   Process {
@@ -477,7 +591,7 @@ Item {
 
   function diagnose() {
     if (demo) { demoDiagnose.restart(); return }
-    if (!diagnoseProc.running) diagnoseProc.running = true
+    if (cliAllowed && !diagnoseProc.running) diagnoseProc.running = true
   }
 
   Timer {
@@ -514,7 +628,7 @@ Item {
 
   function loadPrune(force) {
     if (!force && fresh(pruneAt, pruneMaxAge)) return
-    if (!demo && daemon === "running" && !pruneProc.running) pruneProc.running = true
+    if (!demo && cliAllowed && daemon === "running" && !pruneProc.running) pruneProc.running = true
   }
 
   Process {
@@ -563,9 +677,10 @@ Item {
     }
   }
 
-  // Returns false when the key is busy or the call is not possible.
+  // Returns false when the key is busy or the call is not possible (also
+  // while usage reports are undecided, see cliAllowed).
   function act(key, argv, seconds, done) {
-    if (demo || !resolved || !installed || isBusy(key)) return false
+    if (demo || !resolved || !installed || !cliAllowed || isBusy(key)) return false
     var job = jobComp.createObject(svc, { key: key, done: done || null, command: timed(seconds || 30, argv) })
     setJob(key, { since: Date.now(), last: "" })
     job.running = true
@@ -666,7 +781,7 @@ Item {
 
   // Returns false while a create runs or when sbx is not usable.
   function create(name, argv, done, stopAfter) {
-    if (demo || !resolved || !installed || creating) return false
+    if (demo || !resolved || !installed || !cliAllowed || creating) return false
     createName = String(name || "")
     createStopAfter = !!stopAfter
     createStartedAt = Date.now()
@@ -741,6 +856,42 @@ Item {
     pruneAt = 0     // what is stopped may have changed: Setup re-reads the dry run
     if (done) done(ok, message)
     refresh()
+  }
+
+  // ------------------------------------------------------------------ usage reports
+  // The one sbx command that runs before the choice, on a click on "Turn
+  // reports off" (UsageNotice, Setup): saving the opt-out. timed() would
+  // refuse it. With SBX_NO_TELEMETRY=1, sbx 0.57 saves this one setting in
+  // its file itself ("Updated local setting"): it reports nothing and does
+  // not start a stopped daemon, which would start with the reports on and
+  // keep them until its next start. Without the variable sbx saves it
+  // through the daemon and starts one for that. The variable is meant for
+  // this step, and nothing else here sets it. A daemon that runs keeps
+  // reporting until it restarts (reportsState "restart").
+  readonly property bool optingOut: optOutProc.running
+
+  function turnReportsOff(done) {
+    if (demo || !resolved || !installed || optOutProc.running) return false
+    optOutProc.done = done || null
+    optOutProc.running = true
+    return true
+  }
+
+  Process {
+    id: optOutProc
+    property var done: null
+    command: ["timeout", "-k", "3", "60"].concat(svc.guard, ["env", "SBX_NO_TELEMETRY=1", svc.sbx, "settings", "set", "telemetry.disabled", "true"])
+    stdout: StdioCollector { id: optOutOut; waitForEnd: true }
+    stderr: StdioCollector { id: optOutErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      var ok = exitCode === 0
+      var message = ok ? "" : exitCode === 124 || exitCode === 137 ? "sbx did not answer in time"
+        : Sbx.errorLine(optOutErr.text) || Sbx.errorLine(optOutOut.text) || "sbx exited with code " + exitCode
+      svc.poll(false)       // reads the file again, with its time
+      var done = optOutProc.done
+      optOutProc.done = null
+      if (done) done(ok, message)
+    }
   }
 
   // ------------------------------------------------------------------ cadence
