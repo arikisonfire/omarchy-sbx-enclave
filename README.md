@@ -59,8 +59,9 @@ click away:
 - **Quick actions:** open the agent, open a shell (a stopped sandbox is started
   first), stop, and unfold the card for its image, network policy, secrets and
   folders.
-- **More actions:** publish a port, open the workspace folder, copy the name, and
-  remove (two clicks).
+- **More actions:** publish a port (it is open while the sandbox runs), open the
+  workspace folder, copy the name, and remove (two clicks). Removing a sandbox also
+  deletes the secrets stored for it alone, as `sbx rm` does.
 - **Protect a sandbox** with the lock on its card: it can no longer be stopped,
   removed or pruned from sbxEnclave, and the daemon is not stopped or restarted
   while it runs. Unprotecting takes two clicks.
@@ -71,14 +72,17 @@ click away:
 ![Launch tab](docs/launch.png)
 
 - **Pick the folder** by typing, with the folder chooser, from the focused terminal,
-  or from the workspaces of your sandboxes.
+  or from the workspaces of your sandboxes. The form warns you when the folder is, or
+  holds, your home folder.
 - **Pick the agent:** Claude Code, Codex, Copilot CLI, Cursor, Devin, Docker Agent,
   Droid, Google Antigravity, Hermes, Kiro, OpenCode, Pi, or a plain shell. Antigravity,
   Hermes and Pi come from Docker's sandbox kits, pinned to the build this release was
   tested with (see [Security and privacy](#security-and-privacy)); sbx downloads the
   kit on first use.
 - **Name and Git mode:** work on the folder directly, or on a private clone whose
-  commits you fetch with `git fetch sandbox-<name>`.
+  commits you fetch with `git fetch sandbox-<name>`. Without a name, the sandbox is
+  called after the agent and the folder, such as `claude-shop`, or `claude-shop-2`
+  when that name belongs to another folder.
 - **More folders**, read-only unless you switch them to read-write.
 - **Advanced:** CPUs, memory, published ports, environment variables, env files
   (their values stay out of the form), template, pull policy, skills, MCP servers,
@@ -94,7 +98,9 @@ click away:
 - **Waiting for you:** when an agent asks for a host your policy does not allow, the
   request shows up here and the bar icon lights up. Answer with *Allow* or
   *Dismiss*, or *Block* the host for the sandbox that asked.
-- **Activity:** the hosts your sandboxes reached or were refused, with counts.
+- **Activity:** the hosts your sandboxes reached or were refused, with counts. *Allow*
+  and *Block* there add a rule for the sandbox that asked; *Allow* opens only the port
+  it asked for.
 - **Rules:** add an allow or deny rule for all sandboxes or one, and remove rules
   (two clicks). Rules you added or approved are listed by their hosts, not by the
   IDs `sbx` gives them.
@@ -106,7 +112,7 @@ click away:
 | ![Setup tab](docs/setup.png) | ![Guide tab](docs/guide.png) |
 
 - **Setup:** versions, daemon start, restart and stop, the `sbx` dashboard, sign-in,
-  the daemon log, health checks, stored secrets (names only), MCP servers,
+  the daemon log, health checks, stored secrets (never a value), MCP servers,
   templates, and *Clean up*, which removes stopped sandboxes but never protected
   ones.
 - **Guide:** the words you meet and 51 `sbx` commands grouped by task, searchable,
@@ -186,9 +192,9 @@ The icon appears in the right section of the bar.
    *Block* adds a deny rule for the sandbox that asked.
 5. **Protect the sandbox you rely on.** Click the lock on its card, or press `p`.
    sbxEnclave then never stops, removes or prunes it.
-6. **Tidy up now and then.** *Setup → Clean up* removes stopped sandboxes and
-   everything installed inside them. Your project folders and protected sandboxes
-   stay.
+6. **Tidy up now and then.** *Setup → Clean up* removes stopped sandboxes,
+   everything installed inside them and the secrets stored for them alone. Your
+   project folders and protected sandboxes stay.
 
 ## Working on Omarchy itself
 
@@ -215,8 +221,10 @@ of those actions.
 | `/` | Search the guide |
 | `Esc` | Leave a text field, or close the popup |
 
-Everything that cannot be undone, such as Remove, Prune, removing a rule or
-stopping the daemon, takes a second click within five seconds.
+Everything that cannot be undone, such as Remove, Prune, removing a rule or a
+secret, or stopping the daemon, takes a second click within five seconds. A double
+click does not count as two, and when the sandboxes the question is about have
+changed meanwhile, the second click asks again.
 
 ## Configuration
 
@@ -257,7 +265,11 @@ o.bind("SUPER + CTRL + G", "Sandboxes", "omarchy-shell io.github.arikisonfire.sb
 
 ```sh
 omarchy plugin update io.github.arikisonfire.sbx-enclave
+omarchy restart shell
 ```
+
+The restart loads the new version. Without it, the running shell keeps the old one
+until your next login.
 
 ## Uninstall
 
@@ -277,11 +289,15 @@ files of its own; its settings leave with its entry in the bar.
   activity list, is whatever the agent tried to reach. `sbx` reads a rule as a comma
   separated list of patterns, so `example.com,**` would allow every host. One-click
   *Allow* and *Block* are offered only for a single plain host name; anything else is
-  flagged, and you can still answer it with `sbx policy approval`.
-- **No shell in between.** Commands run as argument lists. Where Omarchy's terminal
-  helper needs a command line, every word is quoted. Names and hosts go after `--`
-  wherever `sbx` takes them, so they cannot be read as options, and the Launch form
-  takes only full paths and valid names.
+  flagged, and you can still answer it with `sbx policy approval`. When the list
+  changes just as you click, that click does nothing, so you never answer a request
+  you did not see. At most 50 requests are shown, shared out between the sandboxes
+  that ask, so that no agent can bury the others' requests or slow down your desktop.
+- **No shell reads your input.** Actions run as argument lists. Where a command line
+  is needed, for Omarchy's terminal helper and for the small scripts that read several
+  replies at once, every word is quoted. Names and hosts go after `--` wherever `sbx`
+  takes them, so they cannot be read as options, and the Launch form takes only full
+  paths and valid names.
 - **Your workspace is not trusted.** An agent in direct mode can write to your
   folder, including `.git`. sbxEnclave reads only `.git/HEAD` to show the branch and
   never runs `git` there.
@@ -290,8 +306,13 @@ files of its own; its settings leave with its entry in the bar.
   build: this one Antigravity 1.5.27, Hermes Agent 1.0.0 and Pi 1.8.0. Newer versions
   come with sbxEnclave updates. The other agents are passed by name, and `sbx` picks
   their image just as it does for `sbx run <agent>`.
-- **Secrets stay out of the popup.** It lists their names only. A key is typed into
-  `sbx secret set` in a terminal, never into sbxEnclave.
+- **Secrets stay out of the popup.** It lists their names, which sandbox gets each one
+  and that it is stored, never a value or a part of one. A key is typed into
+  `sbx secret set` in a terminal, never into sbxEnclave. The trash icon removes
+  exactly the secret in its row: the one stored for that sandbox, or the one stored
+  for every sandbox. Keep secrets out of the variables in Launch: they become part of
+  the `sbx` command, which every account on the computer can list while it runs. An
+  env file, or `sbx secret set`, does not show them.
 - **Light on your keyring.** Every `sbx` call opens sessions with the Secret
   Service, and frequent calls have crashed `gnome-keyring-daemon`. So the bar icon
   reads the daemon's own socket instead: health and waiting requests every 15
@@ -309,7 +330,8 @@ files of its own; its settings leave with its entry in the bar.
   which the daemon does not report. *Turn reports off* saves `telemetry.disabled`
   for every `sbx` call, like `sbx settings set telemetry.disabled true`; it sets
   `SBX_NO_TELEMETRY=1` on this one command, so that `sbx` writes the setting
-  without starting a stopped daemon. *Allow for sbxEnclave* keeps Docker's default.
+  without starting a stopped daemon. *Allow for sbxEnclave* keeps Docker's default;
+  once you take it back in Setup, no further `sbx` call starts.
   The daemon reads the setting only when it starts: while a daemon runs that
   started before the setting was saved, sbxEnclave waits until you restart it with
   `sbx daemon restart` (this stops running sandboxes) or allow it until then. It
@@ -321,8 +343,8 @@ files of its own; its settings leave with its entry in the bar.
   `allowUsageReports` there, both with Omarchy's own `omarchy-shell-config` helper
   and the same file lock Omarchy uses. *Turn reports off* saves `sbx`'s
   `telemetry.disabled` through `sbx settings set`.
-- Every call has a timeout, and a call still running when the shell restarts is
-  ended with it.
+- Every call to `sbx` and its daemon has a timeout, reads only so much of a reply,
+  and ends with the shell, even when the shell crashes. Terminals you opened stay.
 
 ## How it works
 
@@ -351,8 +373,8 @@ files of its own; its settings leave with its entry in the bar.
   example `org.omarchy.sbx.claude`, so window rules and window switchers can tell
   agents apart. Shells keep `org.omarchy.sbx`.
 - *Prune* in sbxEnclave reads the dry run and the sandbox list afresh, asks with
-  the exact names, and then removes them one by one with `sbx rm`, so a protected
-  sandbox is never part of it.
+  the exact names, and then removes them one by one with `sbx rm`. Before each one it
+  looks again: a sandbox that was started or protected meanwhile stays.
 - Demo mode (`demo on`) fills every tab with made-up sandboxes under `/home/demo`
   and runs nothing.
 

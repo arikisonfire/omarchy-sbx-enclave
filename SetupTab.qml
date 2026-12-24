@@ -293,7 +293,7 @@ Item {
           anchors.verticalCenter: parent.verticalCenter
           text: "Health"
           trailing: root.svc.healthSummary ? root.svc.healthSummary.pass + " ok · " + root.svc.healthSummary.warn + " warn · " + root.svc.healthSummary.fail + " fail" : ""
-          trailingAlert: root.svc.healthSummary && (root.svc.healthSummary.fail > 0 || root.svc.healthSummary.warn > 0)
+          trailingAlert: root.svc.healthSummary !== null && (root.svc.healthSummary.fail > 0 || root.svc.healthSummary.warn > 0)
           foreground: root.panel.fg
           accent: root.panel.accent
           urgent: root.panel.urgent
@@ -321,14 +321,16 @@ Item {
         width: parent.width
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
-        text: root.svc.diagnosing ? "Running sbx diagnose …" : "Checks the CLI, the daemon, virtualization, disk space and your sign-in."
-        color: root.panel.dim
+        text: root.svc.diagnosing ? "Running sbx diagnose …"
+          : root.svc.healthError !== "" ? "The checks did not run: " + root.svc.healthError
+          : "Checks the CLI, the daemon, virtualization, disk space and your sign-in."
+        color: root.svc.healthError !== "" && !root.svc.diagnosing ? root.panel.urgent : root.panel.dim
         font.family: root.panel.ff
         font.pixelSize: Style.font.caption
       }
 
       Repeater {
-        model: root.svc.health
+        model: root.svc.health.slice(0, Sbx.MAX_ROWS)
 
         Item {
           id: check
@@ -396,7 +398,8 @@ Item {
           anchors.rightMargin: Style.space(10)
           anchors.verticalCenter: parent.verticalCenter
           text: "Secrets"
-          trailing: root.svc.catalogLoading ? "loading" : root.svc.secrets.length + " stored"
+          trailing: root.svc.secretsAt ? root.svc.secrets.length + " stored" : root.svc.secretsError !== "" ? "not read" : "loading"
+          trailingAlert: root.svc.secretsError !== ""
           foreground: root.panel.fg
           accent: root.panel.accent
           urgent: root.panel.urgent
@@ -432,14 +435,28 @@ Item {
         font.pixelSize: Style.font.caption
       }
 
+      Text {
+        visible: root.svc.secretsError !== "" || root.svc.secrets.length > Sbx.MAX_ROWS
+        width: parent.width
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        text: root.svc.secretsError !== "" ? root.svc.emptyText(root.svc.secretsAt, root.svc.secretsError, "")
+          : "The first " + Sbx.MAX_ROWS + " secrets. All of them, in a terminal: sbx secret ls"
+        color: root.svc.secretsError !== "" ? root.panel.urgent : root.panel.dim
+        font.family: root.panel.ff
+        font.pixelSize: Style.font.caption
+      }
+
       Repeater {
-        model: root.svc.secrets
+        model: root.svc.secrets.slice(0, Sbx.MAX_ROWS)
 
         Item {
           id: secret
           required property var modelData
-          readonly property string name: String(modelData.name || "")
-          readonly property bool armed: name !== "" && root.panel.armedKey === "secret:" + name + ":" + String(modelData.scope || "")
+          readonly property bool armed: root.panel.armedKey === "secret:" + Sbx.secretKey(modelData)
+          // null when no sbx command removes this one alone (custom secrets
+          // have no name to remove them by)
+          readonly property var removal: Sbx.secretRemoveArgs(modelData, root.svc.secrets, root.svc.sandboxes)
           width: column.width
           implicitHeight: secretText.implicitHeight + Style.space(8)
 
@@ -458,18 +475,17 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            text: root.panel.icons.key + "  " + String(secret.modelData.name || secret.modelData.placeholder || "") + "   "
-              + String(secret.modelData.scope || "") + " · " + String(secret.modelData.type || "") + " · " + String(secret.modelData.secret || "")
+            text: root.panel.icons.key + "  " + Sbx.oneLine(secret.modelData.name || secret.modelData.placeholder, 80) + "   "
+              + Sbx.oneLine(secret.modelData.scope, 80) + " · " + Sbx.oneLine(secret.modelData.type, 40) + " · " + Sbx.secretState(secret.modelData)
             color: root.panel.fg
             font.family: root.panel.ff
             font.pixelSize: Style.font.bodySmall
           }
-          // custom secrets have no service name to remove them by
           PanelActionButton {
             id: secretRemove
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            visible: secret.name !== ""
+            visible: secret.removal !== null
             opacity: secretHover.hovered || secret.armed ? 1 : 0
             iconText: root.panel.icons.trash
             tooltipText: secret.armed ? "Click again to delete" : "Remove this secret"
@@ -492,24 +508,26 @@ Item {
         fontFamily: root.panel.ff
       }
       Repeater {
-        model: root.svc.mcpServers
+        model: root.svc.mcpServers.slice(0, Sbx.MAX_ROWS)
         Text {
           required property var modelData
           width: column.width
           leftPadding: Style.space(4)
           elide: Text.ElideRight
           textFormat: Text.PlainText
-          text: root.panel.icons.puzzle + "  " + modelData.name + "   " + String(modelData.transport || "") + " · " + String(modelData.status || "")
+          text: root.panel.icons.puzzle + "  " + Sbx.oneLine(modelData.name, 100) + "   " + Sbx.oneLine(modelData.transport, 60) + " · " + Sbx.oneLine(modelData.status, 100)
           color: root.panel.fg
           font.family: root.panel.ff
           font.pixelSize: Style.font.bodySmall
         }
       }
       Text {
-        visible: root.svc.mcpServers.length === 0
+        visible: root.svc.mcpServers.length === 0 || root.svc.mcpError !== ""
+        width: parent.width
+        wrapMode: Text.WordWrap
         textFormat: Text.PlainText
-        text: root.svc.catalogLoading ? "Loading …" : "None registered. Add one with sbx mcp add (see Guide)."
-        color: root.panel.dim
+        text: root.svc.emptyText(root.svc.mcpAt, root.svc.mcpError, "None registered. Add one with sbx mcp add (see Guide).")
+        color: root.svc.mcpError !== "" ? root.panel.urgent : root.panel.dim
         font.family: root.panel.ff
         font.pixelSize: Style.font.caption
       }
@@ -518,14 +536,25 @@ Item {
       HudHeader {
         width: parent.width
         text: "Templates"
-        trailing: root.svc.catalogLoading ? "loading" : root.svc.templates.length + " images"
+        trailing: root.svc.templatesAt ? root.svc.templates.length + " images" : root.svc.templatesError !== "" ? "not read" : "loading"
+        trailingAlert: root.svc.templatesError !== ""
         foreground: root.panel.fg
         accent: root.panel.accent
         urgent: root.panel.urgent
         fontFamily: root.panel.ff
       }
+      Text {
+        visible: root.svc.templatesError !== ""
+        width: parent.width
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        text: root.svc.emptyText(root.svc.templatesAt, root.svc.templatesError, "")
+        color: root.panel.urgent
+        font.family: root.panel.ff
+        font.pixelSize: Style.font.caption
+      }
       Repeater {
-        model: root.svc.templates
+        model: root.svc.templates.slice(0, Sbx.MAX_ROWS)
         Text {
           required property var modelData
           width: column.width
@@ -543,7 +572,8 @@ Item {
       HudHeader {
         width: parent.width
         text: "Clean up"
-        trailing: root.svc.pruneLoading ? "loading" : root.svc.pruneCandidates.length + " stopped"
+        trailing: root.svc.pruneAt ? root.svc.pruneCandidates.length + " stopped" : root.svc.pruneError !== "" ? "not read" : "loading"
+        trailingAlert: root.svc.pruneError !== ""
         foreground: root.panel.fg
         accent: root.panel.accent
         urgent: root.panel.urgent
@@ -553,12 +583,13 @@ Item {
         width: parent.width
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
-        text: root.prunePlan.remove.length
-          ? "Prune removes these stopped sandboxes and everything installed inside them: " + root.prunePlan.remove.join(", ") + ". Your project folders stay."
+        text: root.svc.pruneError !== "" ? root.svc.emptyText(root.svc.pruneAt, root.svc.pruneError, "")
+          : root.prunePlan.remove.length
+          ? "Prune removes these stopped sandboxes, everything installed inside them and the secrets stored for them alone: " + root.prunePlan.remove.join(", ") + ". Your project folders stay."
             + (root.prunePlan.keep.length ? " Protected, so they stay too: " + root.prunePlan.keep.join(", ") + "." : "")
           : root.prunePlan.keep.length ? "Only protected sandboxes are stopped (" + root.prunePlan.keep.join(", ") + "); Prune leaves them alone."
-          : root.svc.pruneLoading ? "Loading …" : "No stopped sandboxes to prune."
-        color: root.panel.dim
+          : root.svc.emptyText(root.svc.pruneAt, "", "No stopped sandboxes to prune.")
+        color: root.svc.pruneError !== "" ? root.panel.urgent : root.panel.dim
         font.family: root.panel.ff
         font.pixelSize: Style.font.caption
       }

@@ -21,32 +21,48 @@ Item {
   readonly property string path: Sbx.cleanPath(spec.path)
 
   // What `checkedPath` is: "" (none or not checked yet) | "relative" (not a
-  // full path) | "missing" | "git" | "plain" | "unknown" (the check gave no
-  // answer in time). Launch waits until the folder in the form is the one
-  // checked.
+  // full path) | "colon" (sbx cannot take it) | "missing" | "git" | "plain" |
+  // "unknown" (the check gave no answer in time). realPath is the folder
+  // behind the links in it. Launch waits until the folder in the form is the
+  // one checked.
   property string folderKind: ""
   property string checkedPath: ""
+  property string realPath: ""
   property string branch: ""
   readonly property bool folderOk: checkedPath === path && (folderKind === "git" || folderKind === "plain")
+  readonly property var folders: realPath !== "" && checkedPath === path ? [path, realPath] : [path]
+  // Your home among the folders a new sandbox would get.
+  readonly property string openHome: {
+    if (panel.demoMode || !folderOk || existing) return ""
+    var held = folders.concat((spec.extra || []).map(function(x) { return x.path })).filter(function(f) { return Sbx.holdsHome(f, root.panel.home) })
+    if (held.length === 0) return ""
+    return (Sbx.cleanPath(held[0]) === Sbx.cleanPath(panel.home) ? "This is your home folder" : held[0] + " holds your home folder")
+      + ": the agent would get your keys, your browser's data and every project in it. Choose one project's folder instead."
+  }
 
-  readonly property string effectiveName: spec.name !== "" ? spec.name : Sbx.defaultName(spec.agent, path)
-  readonly property string nameIssue: Sbx.nameProblem(spec.name)
+  // The name the sandbox gets: what you type, else one that no sandbox of
+  // another folder has (Sbx.launchName).
+  readonly property string effectiveName: spec.name !== "" ? spec.name : Sbx.launchName(spec.agent, folders, svc.sandboxes)
+  readonly property string plainName: Sbx.defaultName(spec.agent, path)
   readonly property var agentInfo: Sbx.agent(spec.agent)
-  // env files may start with "~" in the form; sbx gets full paths
+
+  // A sandbox already answers to this name: Launch reattaches instead, if it
+  // is the one of this folder. `sbx run --name` opens it whatever the folder.
+  readonly property var named: Sbx.findSandbox(svc.sandboxes, effectiveName)
+  readonly property bool ownFolder: named !== null && folders.indexOf(Sbx.primaryFolder(named)) >= 0
+  readonly property var existing: ownFolder ? named : null
+  readonly property string nameIssue: Sbx.nameProblem(spec.name) !== "" ? Sbx.nameProblem(spec.name)
+    : named !== null && !ownFolder ? effectiveName + " is the sandbox of " + (Sbx.prettyPath(Sbx.primaryFolder(named), panel.home) || "no folder") + ": choose another name, or open it under Sandboxes." : ""
+
+  // env files and kits may start with "~" in the form; sbx gets full paths
   readonly property var launchSpec: Object.assign({}, spec, { path: path, name: effectiveName, clone: spec.clone && folderKind === "git",
-    envFiles: (spec.envFiles || []).map(function(f) { return Sbx.expandHome(f, root.panel.home) }) })
-  // An existing sandbox of a kit agent is reattached by its name alone: sbx
-  // reads the agent from the sandbox and need not resolve the kit again.
-  readonly property var runArgv: existing && agentInfo.kit ? ["run", "--name", effectiveName] : Sbx.launchArgs(launchSpec, "run")
+    envFiles: (spec.envFiles || []).map(function(f) { return Sbx.expandHome(f, root.panel.home) }),
+    kits: (spec.kits || []).map(function(k) { return Sbx.expandHome(k, root.panel.home) }) })
+  // An existing sandbox is reattached by its name alone: sbx reads agent,
+  // folder and options from it.
+  readonly property var runArgv: existing ? ["run", "--name", effectiveName] : Sbx.launchArgs(launchSpec, "run")
   readonly property var createArgv: Sbx.launchArgs(launchSpec, "create")
   readonly property bool ready: path !== "" && folderOk && nameIssue === ""
-
-  // A sandbox already answers to this name: Launch reattaches instead.
-  readonly property var existing: {
-    var list = svc.sandboxes || []
-    for (var i = 0; i < list.length; i++) if (list[i].name === effectiveName) return list[i]
-    return null
-  }
 
   // Recent folders: the workspaces of the sandboxes you have.
   readonly property var recentFolders: {
@@ -95,8 +111,9 @@ Item {
   // Whether the folder exists and which Git branch it is on. This does not
   // run git: in a direct-mode workspace the agent can write .git/config,
   // and git reads it. Only the HEAD file is read (bounded, with a timeout,
-  // in case .git holds something odd such as a FIFO).
-  readonly property string folderScript: "exec 2>/dev/null; p=$1; [ -d \"$p\" ] || { echo missing; exit 0; }; d=$p; "
+  // in case .git holds something odd such as a FIFO). A second line gives the
+  // folder behind any links: sbx may list a sandbox under either.
+  readonly property string folderScript: "exec 2>/dev/null; p=$1; trap 'realpath -- \"$p\"' EXIT; [ -d \"$p\" ] || { echo missing; exit 0; }; d=$p; "
     + "while [ ! -e \"$d/.git\" ]; do [ \"$d\" = / ] && { echo plain; exit 0; }; d=$(dirname -- \"$d\"); done; "
     + "g=$d/.git; if [ -f \"$g\" ]; then l=$(head -c 4096 -- \"$g\" | head -n 1); case $l in 'gitdir: '*) g=${l#gitdir: };; *) echo plain; exit 0;; esac; "
     + "case $g in /*) ;; *) g=$d/$g;; esac; fi; "
@@ -109,12 +126,14 @@ Item {
     interval: 250
     onTriggered: {
       var p = root.path
+      root.realPath = ""
       if (p === "") { root.folderKind = ""; root.checkedPath = ""; root.branch = ""; return }
       if (p.charAt(0) !== "/") { root.folderKind = "relative"; root.checkedPath = p; root.branch = ""; return }
+      if (Sbx.folderProblem(p) !== "") { root.folderKind = "colon"; root.checkedPath = p; root.branch = ""; return }
       if (root.panel.demoMode) { root.folderKind = "git"; root.checkedPath = p; root.branch = "main"; return }
       if (folderProc.running) { restart(); return }
       folderProc.target = p
-      folderProc.command = ["timeout", "-k", "2", "5", "bash", "-c", root.folderScript, "sbx-enclave", p]
+      folderProc.command = root.svc.bounded(5, ["bash", "-c", root.folderScript, "sbx-enclave", p])
       folderProc.running = true
     }
   }
@@ -124,10 +143,13 @@ Item {
     property string target: ""
     stdout: StdioCollector { id: folderOut; waitForEnd: true }
     onExited: {
-      var t = String(folderOut.text || "").trim()
+      var lines = String(folderOut.text || "").split("\n")
+      var t = lines[0].trim()
       root.checkedPath = folderProc.target
+      root.realPath = lines.length > 1 && lines[1].charAt(0) === "/" ? lines[1] : ""
       root.folderKind = t.indexOf("git ") === 0 ? "git" : t === "missing" ? "missing" : t === "plain" ? "plain" : "unknown"
-      root.branch = root.folderKind === "git" ? t.substr(4) : ""
+      // the agent writes the HEAD file this comes from
+      root.branch = root.folderKind === "git" ? Sbx.oneLine(t.substr(4), 80) : ""
       // the form moved on while this ran
       if (folderProc.target !== root.path) folderTimer.restart()
     }
@@ -137,11 +159,12 @@ Item {
   property string pickFor: ""        // "path" | "extra"
 
   function browse(target) {
+    if (panel.demoMode) { panel.flash("Demo · would open the folder picker", false); return }
     if (picker.running) return
     pickFor = target
-    picker.command = ["python3", panel.pluginDir + "pick-path.py", "folder",
+    picker.command = svc.guard.concat(["python3", panel.pluginDir + "pick-path.py", "folder",
       target === "extra" ? "Add a folder to the sandbox" : "Choose the sandbox workspace",
-      root.path.charAt(0) === "/" ? root.path : panel.home]
+      root.path.charAt(0) === "/" ? root.path : panel.home])
     picker.running = true
   }
 
@@ -149,9 +172,11 @@ Item {
     id: picker
     stdout: StdioCollector { id: pickerOut; waitForEnd: true }
     onExited: function(exitCode) {
-      var path = String(pickerOut.text || "").trim()
+      // only the line's end goes: a folder's name may end in a space
+      var path = String(pickerOut.text || "").replace(/\n$/, "")
       if (exitCode !== 0 || path === "") return
       if (root.pickFor === "extra") {
+        if (Sbx.folderProblem(path) !== "") { root.panel.flash(Sbx.folderProblem(path), true); return }
         var extra = (root.spec.extra || []).slice()
         if (path !== root.path && !extra.some(function(x) { return x.path === path })) extra.push({ path: path, ro: true })
         root.panel.setSpec("extra", extra)
@@ -165,12 +190,20 @@ Item {
   // layer surface, so the terminal is still the active window.
   Process {
     id: terminalCwd
-    command: ["bash", "-lc", "omarchy-cmd-terminal-cwd"]
+    command: root.svc.bounded(10, ["bash", "-lc", "omarchy-cmd-terminal-cwd"])
     stdout: StdioCollector { id: cwdOut; waitForEnd: true }
     onExited: {
-      var p = String(cwdOut.text || "").trim()
-      if (p !== "") root.setPath(p)
+      var p = String(cwdOut.text || "").replace(/\n$/, "")
+      // the login shell may print something of its own first
+      p = p.slice(p.lastIndexOf("\n") + 1)
+      if (p.charAt(0) === "/") root.setPath(p)
+      else root.panel.flash("Could not tell which folder the terminal is in.", true)
     }
+  }
+
+  function useTerminalFolder() {
+    if (panel.demoMode) { panel.flash("Demo · would use the folder of the focused terminal", false); return }
+    if (!terminalCwd.running) terminalCwd.running = true
   }
 
   // ---------------------------------------------------------------- form
@@ -205,8 +238,8 @@ Item {
           anchors.rightMargin: Style.space(10)
           text: "Workspace"
           trailing: root.folderKind === "git" ? "git · " + root.branch : root.folderKind === "plain" ? "folder"
-            : root.folderKind === "missing" ? "not found" : root.folderKind === "relative" ? "not a full path" : ""
-          trailingAlert: root.folderKind === "missing" || root.folderKind === "relative"
+            : root.folderKind === "missing" ? "not found" : root.folderKind === "relative" ? "not a full path" : root.folderKind === "colon" ? "not usable" : ""
+          trailingAlert: root.folderKind === "missing" || root.folderKind === "relative" || root.folderKind === "colon"
           foreground: root.panel.fg
           accent: root.panel.accent
           urgent: root.panel.urgent
@@ -262,7 +295,7 @@ Item {
           foreground: root.panel.fg
           hoverColor: root.panel.accent
           fontFamily: root.panel.ff
-          onClicked: if (!terminalCwd.running) terminalCwd.running = true
+          onClicked: root.useTerminalFolder()
         }
         PanelActionButton {
           id: recentButton
@@ -316,12 +349,14 @@ Item {
         visible: text !== ""
         text: root.folderKind === "missing" ? root.panel.icons.alert + "  This folder does not exist."
           : root.folderKind === "relative" ? root.panel.icons.alert + "  Use a full path, e.g. ~/Work/my-project."
+          : root.folderKind === "colon" ? root.panel.icons.alert + "  " + Sbx.folderProblem(root.path)
           : root.folderKind === "unknown" ? root.panel.icons.alert + "  Could not check this folder: it did not answer in time."
           : root.existing ? root.panel.icons.swap + "  \"" + root.effectiveName + "\" exists (" + root.existing.status + "): Launch reattaches to it, the options below only apply to new sandboxes."
+          : root.openHome !== "" ? root.panel.icons.alert + "  " + root.openHome
           : root.folderKind === "git" ? root.panel.icons.git + "  Git repository on " + root.branch + ". The agent sees this folder at the same path; nothing else of your home."
           : root.folderKind === "plain" ? root.panel.icons.folder + "  The agent sees this folder at the same path; nothing else of your home."
           : ""
-        color: root.folderKind === "missing" || root.folderKind === "relative" || root.folderKind === "unknown" ? root.panel.urgent : root.panel.dim
+        color: ["missing", "relative", "colon", "unknown"].indexOf(root.folderKind) >= 0 || root.openHome !== "" ? root.panel.urgent : root.panel.dim
         font.family: root.panel.ff
         font.pixelSize: Style.font.caption
       }
@@ -476,7 +511,7 @@ Item {
         width: parent.width
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
-        text: root.agentInfo.secret && root.panel.hasSecret(root.agentInfo.secret)
+        text: root.agentInfo.secret && root.panel.hasSecret(root.agentInfo.secret, root.effectiveName)
           ? root.panel.icons.check + "  Your " + root.agentInfo.secret + " credentials are stored: the proxy signs the agent in, the key never enters the sandbox."
           : root.panel.icons.key + "  " + root.agentInfo.login
         color: root.panel.dim
@@ -505,7 +540,7 @@ Item {
             id: nameField
             width: parent.width
             text: root.spec.name
-            placeholderText: Sbx.defaultName(root.spec.agent, root.path)
+            placeholderText: Sbx.launchName(root.spec.agent, root.folders, root.svc.sandboxes)
             placeholderTextColor: Qt.rgba(root.panel.fg.r, root.panel.fg.g, root.panel.fg.b, 0.4)
             foreground: root.panel.fg
             font.family: root.panel.ff
@@ -516,7 +551,7 @@ Item {
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             text: root.nameIssue !== "" ? root.panel.icons.alert + "  " + root.nameIssue
-              : root.spec.name === "" ? "Empty: sbx uses " + root.effectiveName
+              : root.spec.name === "" ? "Empty: sbx uses " + root.effectiveName + (root.effectiveName !== root.plainName && root.path !== "" ? ", because " + root.plainName + " belongs to another folder" : "")
               : "Reattach later with: sbx run --name " + root.effectiveName
             color: root.nameIssue !== "" ? root.panel.urgent : root.panel.dim
             font.family: root.panel.ff
@@ -631,7 +666,7 @@ Item {
             width: parent.width
             values: root.spec.ports || []
             placeholder: "8080:3000 publishes sandbox port 3000 on localhost:8080"
-            validate: function(v) { return /^((\[?[0-9a-fA-F:.]+\]?:)?\d{1,5}:)?\d{1,5}(\/(tcp|tcp4|tcp6|udp|udp4|udp6))?$/.test(v) ? "" : "Use [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL], e.g. 8080:3000" }
+            validate: function(v) { return Sbx.portProblem(v) }
             foreground: root.panel.fg
             accent: root.panel.accent
             urgent: root.panel.urgent
@@ -687,7 +722,7 @@ Item {
             foreground: root.panel.fg
             fontFamily: root.panel.ff
             value: root.spec.template || ""
-            options: [{ value: "", label: "Agent default image" }].concat((root.svc.templates || []).map(function(t) {
+            options: [{ value: "", label: "Agent default image" }].concat((root.svc.templates || []).slice(0, Sbx.MAX_ROWS).map(function(t) {
               var ref = String(t.repository || "") + ":" + String(t.tag || "")
               return { value: ref, label: ref.replace(/^docker\.io\//, "") + "  ·  " + Sbx.bytes(t.size) }
             }))
@@ -736,11 +771,11 @@ Item {
             width: parent.width
             spacing: Style.space(6)
             Repeater {
-              model: root.svc.mcpServers || []
+              model: (root.svc.mcpServers || []).slice(0, Sbx.MAX_ROWS)
               Button {
                 required property var modelData
                 readonly property bool on: (root.spec.mcp || []).indexOf(modelData.name) >= 0
-                text: modelData.name
+                text: Sbx.oneLine(modelData.name, 60)
                 iconText: on ? root.panel.icons.check : root.panel.icons.plus
                 selected: on
                 bordered: true
@@ -759,9 +794,11 @@ Item {
             }
             Text {
               visible: (root.svc.mcpServers || []).length === 0
+              width: parent.width
+              wrapMode: Text.WordWrap
               textFormat: Text.PlainText
-              text: root.svc.catalogLoading ? "Loading …" : "No MCP servers registered (sbx mcp add)"
-              color: root.panel.dim
+              text: root.svc.emptyText(root.svc.mcpAt, root.svc.mcpError, "No MCP servers registered (sbx mcp add)")
+              color: root.svc.mcpError !== "" ? root.panel.urgent : root.panel.dim
               font.family: root.panel.ff
               font.pixelSize: Style.font.caption
             }
@@ -794,7 +831,9 @@ Item {
             id: kits
             width: parent.width
             values: root.spec.kits || []
-            placeholder: "Mixin kit: ./dir, file.zip, git URL or OCI ref (experimental)"
+            placeholder: "Mixin kit: ~/dir, ~/file.zip, git URL or OCI ref (experimental)"
+            // a relative one would count from the shell's folder, not from yours
+            validate: function(v) { return /^\.\.?(\/|$)/.test(v) ? "Use a full path, e.g. ~/kits/my-kit" : "" }
             foreground: root.panel.fg
             accent: root.panel.accent
             urgent: root.panel.urgent
@@ -916,7 +955,8 @@ Item {
         fontFamily: root.panel.ff
         accent: root.panel.accent
         foreground: root.panel.fg
-        onClicked: root.panel.launch(root.runArgv, true, root.spec.agent)
+        // a sandbox that exists has its own agent, whatever tile is chosen
+        onClicked: root.panel.launch(root.runArgv, true, root.existing ? root.existing.agent : root.spec.agent)
       }
     }
   }

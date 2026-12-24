@@ -1,7 +1,9 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import Quickshell
 import qs.Commons
+import "Sbx.js" as Sbx
 
 // Every sandbox as a card, running ones first. Empty states explain what is
 // missing: the sbx CLI, the daemon, or simply a first sandbox.
@@ -35,8 +37,10 @@ Item {
     return list
   }
   // The cards are built from the names alone and look their sandbox up, so a
-  // status or port change updates a card in place instead of rebuilding them
-  // all (which dropped what you were typing into a card).
+  // status or port change updates a card in place. When a sandbox comes, goes
+  // or changes places, ScriptModel leaves the cards of all others as they are:
+  // a rebuilt card loses the port you are typing, and the keys after that
+  // would act as the popup's shortcuts.
   readonly property var sortedNames: sorted.map(function(s) { return s.name })
   readonly property var byName: {
     var out = {}
@@ -46,7 +50,7 @@ Item {
 
   function move(dy) {
     if (sorted.length === 0) return
-    var i = cursor < 0 ? 0 : Math.max(0, Math.min(sorted.length - 1, cursor + dy))
+    var i = cursor < 0 ? 0 : Math.max(0, Math.min(Math.min(sorted.length, Sbx.MAX_CARDS) - 1, cursor + dy))
     cursorName = sorted[i].name
     Qt.callLater(scrollToCursor)
   }
@@ -125,7 +129,7 @@ Item {
 
       Repeater {
         id: cards
-        model: root.sortedNames
+        model: ScriptModel { values: root.sortedNames.slice(0, Sbx.MAX_CARDS) }
 
         SandboxCard {
           id: card
@@ -139,6 +143,16 @@ Item {
           onToggled: { root.cursorName = modelData; root.toggle(modelData) }
           onAction: function(kind) { root.panel.sandboxAction(kind, card.sandbox) }
         }
+      }
+      Text {
+        visible: root.sorted.length > Sbx.MAX_CARDS
+        width: list.width
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        text: "The first " + Sbx.MAX_CARDS + " of " + root.sorted.length + " sandboxes. All of them, in a terminal: sbx ls"
+        color: root.panel.dim
+        font.family: root.panel.ff
+        font.pixelSize: Style.font.caption
       }
     }
   }
@@ -171,6 +185,8 @@ Item {
         : root.svc.daemon === "unresponsive" ? "The sandbox daemon is not responding"
         : root.svc.daemon === "unknown" ? "Checking Docker Sandboxes …"
         : root.svc.signedOut ? "Sign in to Docker"
+        : root.svc.error !== "" ? "Could not list the sandboxes"
+        : root.svc.listAt === 0 ? "Checking Docker Sandboxes …"
         : "No sandboxes yet"
       color: root.panel.fg
       font.family: root.panel.ff
@@ -186,6 +202,8 @@ Item {
         : root.svc.daemon === "stopped" ? "sbxEnclave never starts it on its own. Start it here, or run any sbx command."
         : root.svc.daemon === "unresponsive" ? "Every sbx command hangs until the daemon restarts. Restarting stops all running sandboxes, so pick a good moment."
         : root.svc.daemon === "unknown" ? ""
+        : root.svc.error !== "" ? root.svc.error
+        : root.svc.listAt === 0 && !root.svc.signedOut ? ""
         : root.svc.signedOut ? "Docker Sandboxes needs a Docker account. Sign in once in a terminal; this popup updates afterwards."
         : "Pick a folder and an agent: the agent gets its own microVM and sees only that folder."
       color: root.panel.dim
@@ -196,7 +214,7 @@ Item {
     // with the seconds, and a bar sweeps below it without moving anything.
     PrimaryButton {
       anchors.horizontalCenter: parent.horizontalCenter
-      visible: root.svc.installed && (root.svc.daemon !== "unknown" || root.panel.daemonJob !== null)
+      visible: root.svc.installed && (root.svc.daemon !== "unknown" || root.panel.daemonJob !== null) && root.svc.error === ""
       enabled: !root.panel.daemonJob
       text: root.panel.daemonJob ? root.panel.daemonBusy + " · " + root.panel.daemonSeconds + " s"
         : root.svc.daemon === "stopped" ? "Start daemon" : root.svc.daemon === "unresponsive" ? "Restart daemon"
@@ -226,7 +244,7 @@ Item {
   Text {
     anchors.bottom: parent.bottom
     anchors.right: parent.right
-    visible: root.svc.error !== ""
+    visible: root.svc.error !== "" && root.sorted.length > 0
     width: parent.width
     horizontalAlignment: Text.AlignRight
     textFormat: Text.PlainText

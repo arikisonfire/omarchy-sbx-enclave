@@ -15,12 +15,34 @@ Item {
 
   property string activity: "blocked"     // blocked | allowed
   property string ruleScope: ""           // "" = all sandboxes, else a sandbox name
-  // the chosen sandbox, as long as it still exists
-  readonly property string effectiveScope: (svc.sandboxes || []).some(function(s) { return s.name === root.ruleScope }) ? ruleScope : ""
+  // A rule for one sandbox never turns into one for all of them: while the
+  // chosen sandbox is not listed (removed, or the daemon says nothing for a
+  // moment), no rule can be added.
+  readonly property bool scopeListed: ruleScope === "" || Sbx.findSandbox(svc.sandboxes, ruleScope) !== null
   readonly property bool editing: ruleInput.activeFocus
 
   readonly property var activityRows: (activity === "blocked" ? svc.blockedHosts : svc.allowedHosts) || []
   readonly property var editableRules: (svc.rules || []).filter(function(r) { return r.resource_type === "network" })
+
+  // Rows come and go by what the agents do, and an agent may do it on
+  // purpose: send a request, take it back when the pointer is there and send
+  // another one. So a click within half a second of a change does nothing; it
+  // was meant for what stood there before.
+  property double movedAt: 0
+  readonly property string requestIds: (svc.approvals || []).map(function(a) { return a.id }).join("\n")
+  onRequestIdsChanged: movedAt = Date.now()
+  onActivityRowsChanged: movedAt = Date.now()
+  function settled() {
+    if (Math.abs(Date.now() - movedAt) >= 500) return true      // abs: the clock may have been set back
+    panel.flash("The list just changed, so that click did nothing. Click again.", false)
+    return false
+  }
+
+  // What was typed stays until the rule is in place.
+  function addTyped(decision) {
+    var typed = ruleInput.text
+    panel.addRule(decision, typed, ruleScope, function(ok) { if (ok && ruleInput.text === typed) ruleInput.text = "" })
+  }
 
   Flickable {
     id: flick
@@ -41,8 +63,8 @@ Item {
       HudHeader {
         width: parent.width
         text: "Waiting for you"
-        trailing: root.svc.approvals.length ? root.svc.approvals.length + " pending" : "none"
-        trailingAlert: root.svc.approvals.length > 0
+        trailing: root.svc.approvalsTotal ? root.panel.waiting + " pending" : "none"
+        trailingAlert: root.svc.approvalsTotal > 0
         foreground: root.panel.fg
         accent: root.panel.accent
         urgent: root.panel.urgent
@@ -66,9 +88,10 @@ Item {
         Item {
           id: approval
           required property var modelData
-          // The host comes from what the agent tried to reach. Allow and
-          // Block are offered only for one plain host (see Sbx.isPlainHost).
-          readonly property bool plain: Sbx.isPlainHost(modelData.title)
+          // The host comes from what the agent tried to reach. For anything
+          // but one plain host (Sbx.isPlainHost) the only answer offered is
+          // to dismiss it, and Block needs a sandbox to block it for.
+          readonly property bool plain: modelData.plain
           width: column.width
           implicitHeight: approvalRow.implicitHeight + Style.space(16)
 
@@ -146,7 +169,7 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(6)
               Repeater {
-                model: (approval.modelData.options || []).filter(function(o) { return approval.plain || !/^allow/i.test(o.id) })
+                model: (approval.modelData.options || []).filter(function(o) { return approval.plain || o.id === "dismiss" })
                 Button {
                   required property var modelData
                   text: modelData.label
@@ -156,22 +179,33 @@ Item {
                   fontFamily: root.panel.ff
                   fontSize: Style.font.caption
                   tooltipText: modelData.id === "allow" ? "Allow this host from now on" : modelData.id === "dismiss" ? "Keep it blocked and drop the request" : ""
-                  onClicked: root.panel.answerApproval(approval.modelData, modelData.id)
+                  onClicked: if (root.settled()) root.panel.answerApproval(approval.modelData, modelData.id)
                 }
               }
               Button {
-                visible: approval.plain
+                visible: approval.plain && Sbx.isSandboxName(approval.modelData.sandbox)
                 text: "Block"
                 bordered: true
                 foreground: root.panel.urgent
                 fontFamily: root.panel.ff
                 fontSize: Style.font.caption
-                tooltipText: "Add a deny rule for " + Sbx.host(approval.modelData.title) + " on " + (approval.modelData.sandbox || "this sandbox") + ", then drop this request"
-                onClicked: root.panel.blockApproval(approval.modelData)
+                tooltipText: "Add a deny rule for " + Sbx.host(approval.modelData.title) + " on " + approval.modelData.sandbox + ", then drop this request"
+                onClicked: if (root.settled()) root.panel.blockApproval(approval.modelData)
               }
             }
           }
         }
+      }
+
+      Text {
+        visible: root.svc.approvalsTotal > root.svc.approvals.length
+        width: parent.width
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        text: root.svc.approvals.length + " of " + root.panel.waiting + " shown. All of them, in a terminal: sbx policy approval ls"
+        color: root.panel.urgent
+        font.family: root.panel.ff
+        font.pixelSize: Style.font.caption
       }
 
       // ============================================================ activity
@@ -186,7 +220,8 @@ Item {
           anchors.rightMargin: Style.space(10)
           anchors.verticalCenter: parent.verticalCenter
           text: "Activity"
-          trailing: root.svc.policyAt ? "updated " + Sbx.clock(new Date(root.svc.policyAt).toISOString()) : "loading"
+          trailing: root.svc.policyAt ? "updated " + Sbx.clock(new Date(root.svc.policyAt).toISOString()) : root.svc.policyError !== "" ? "not read" : "loading"
+          trailingAlert: root.svc.policyError !== ""
           foreground: root.panel.fg
           accent: root.panel.accent
           urgent: root.panel.urgent
@@ -221,6 +256,13 @@ Item {
             id: hostRow
             required property var modelData
             readonly property bool blocked: root.activity === "blocked"
+            // The button is about this row's sandbox. A host reported without
+            // one goes by the choice under Rules; one of a sandbox that is
+            // not there any more has no button.
+            readonly property string scope: String(modelData.vm_name || "") || root.ruleScope
+            readonly property bool scopeKnown: modelData.vm_name ? Sbx.findSandbox(root.svc.sandboxes, modelData.vm_name) !== null : root.scopeListed
+            // Allow opens what was asked for, with its port; Block covers every port
+            readonly property string target: blocked ? modelData.host : Sbx.ruleHost(modelData.host)
             width: column.width
             implicitHeight: Math.max(hostText.implicitHeight, rowButton.implicitHeight) + Style.space(6)
 
@@ -272,24 +314,26 @@ Item {
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               // hosts in the log come from what an agent tried to reach
-              visible: Sbx.isPlainHost(hostRow.modelData.host)
+              visible: hostRow.modelData.plain && hostRow.scopeKnown
               opacity: hostHover.hovered ? 1 : 0
               text: hostRow.blocked ? "Allow" : "Block"
               foreground: hostRow.blocked ? root.panel.fg : root.panel.urgent
               fontFamily: root.panel.ff
               fontSize: Style.font.caption
               verticalPadding: Style.space(2)
-              tooltipText: (hostRow.blocked ? "Allow " : "Block ") + Sbx.ruleHost(hostRow.modelData.host) + (root.effectiveScope ? " for " + root.effectiveScope : " for every sandbox")
-              onClicked: root.panel.addRule(hostRow.blocked ? "allow" : "deny", Sbx.ruleHost(hostRow.modelData.host), root.effectiveScope)
+              tooltipText: (hostRow.blocked ? "Allow " : "Block ") + hostRow.target + (hostRow.scope ? " for " + hostRow.scope : " for every sandbox")
+              onClicked: if (root.settled()) root.panel.addRule(hostRow.blocked ? "allow" : "deny", hostRow.target, hostRow.scope)
             }
           }
         }
 
         Text {
-          visible: root.activityRows.length === 0
+          visible: root.activityRows.length === 0 || root.svc.policyError !== ""
+          width: parent.width
+          wrapMode: Text.WordWrap
           textFormat: Text.PlainText
-          text: root.svc.policyAt ? "Nothing " + root.activity + " recently." : "Loading the policy log …"
-          color: root.panel.dim
+          text: root.svc.emptyText(root.svc.policyAt, root.svc.policyError, "Nothing " + root.activity + " recently.")
+          color: root.svc.policyError !== "" ? root.panel.urgent : root.panel.dim
           font.family: root.panel.ff
           font.pixelSize: Style.font.caption
         }
@@ -299,7 +343,8 @@ Item {
       HudHeader {
         width: parent.width
         text: "Rules"
-        trailing: root.svc.policyAt ? root.editableRules.length + " network rules" : "loading"
+        trailing: root.svc.rulesAt ? root.editableRules.length + " network rules" : root.svc.rulesError !== "" ? "not read" : "loading"
+        trailingAlert: root.svc.rulesError !== ""
         foreground: root.panel.fg
         accent: root.panel.accent
         urgent: root.panel.urgent
@@ -326,11 +371,12 @@ Item {
           showLabel: false
           foreground: root.panel.fg
           fontFamily: root.panel.ff
-          value: root.effectiveScope
+          value: root.ruleScope
           options: [{ value: "", label: "All sandboxes" }].concat((root.svc.sandboxes || []).map(function(s) { return { value: s.name, label: s.name } }))
+            .concat(root.scopeListed ? [] : [{ value: root.ruleScope, label: root.ruleScope + " (not listed)" }])
           onChanged: function(v) {
             root.ruleScope = v
-            scopeBox.value = Qt.binding(function() { return root.effectiveScope })
+            scopeBox.value = Qt.binding(function() { return root.ruleScope })
           }
         }
         Button {
@@ -340,8 +386,8 @@ Item {
           foreground: root.panel.fg
           fontFamily: root.panel.ff
           fontSize: Style.font.caption
-          enabled: ruleInput.text.trim() !== ""
-          onClicked: { root.panel.addRule("allow", ruleInput.text.trim(), root.effectiveScope); ruleInput.text = "" }
+          enabled: ruleInput.text.trim() !== "" && root.scopeListed
+          onClicked: root.addTyped("allow")
         }
         Button {
           id: blockButton
@@ -350,13 +396,25 @@ Item {
           foreground: root.panel.urgent
           fontFamily: root.panel.ff
           fontSize: Style.font.caption
-          enabled: ruleInput.text.trim() !== ""
-          onClicked: { root.panel.addRule("deny", ruleInput.text.trim(), root.effectiveScope); ruleInput.text = "" }
+          enabled: ruleInput.text.trim() !== "" && root.scopeListed
+          onClicked: root.addTyped("deny")
         }
       }
 
+      Text {
+        visible: root.svc.rulesError !== "" || root.editableRules.length > Sbx.MAX_ROWS
+        width: parent.width
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        text: root.svc.rulesError !== "" ? root.svc.emptyText(root.svc.rulesAt, root.svc.rulesError, "")
+          : "The first " + Sbx.MAX_ROWS + " rules. All of them, in a terminal: sbx policy ls"
+        color: root.svc.rulesError !== "" ? root.panel.urgent : root.panel.dim
+        font.family: root.panel.ff
+        font.pixelSize: Style.font.caption
+      }
+
       Repeater {
-        model: root.editableRules
+        model: root.editableRules.slice(0, Sbx.MAX_ROWS)
 
         Item {
           id: ruleRow
@@ -410,9 +468,9 @@ Item {
               width: parent.width
               elide: Text.ElideRight
               textFormat: Text.PlainText
-              text: (ruleRow.modelData.applies_to === "all" ? "all sandboxes" : String(ruleRow.modelData.applies_to).replace(/^sandbox:/, ""))
-                + "  ·  " + String(ruleRow.modelData.provenance ? ruleRow.modelData.provenance.created_via : "")
-                + (ruleRow.byHosts ? "" : "  ·  " + ruleRow.hosts.slice(0, 3).join(", ") + (ruleRow.hosts.length > 3 ? " …" : ""))
+              text: Sbx.joined([ruleRow.modelData.applies_to === "all" ? "all sandboxes" : String(ruleRow.modelData.applies_to).replace(/^sandbox:/, ""),
+                ruleRow.modelData.provenance ? ruleRow.modelData.provenance.created_via : "",
+                ruleRow.byHosts ? "" : ruleRow.hosts.slice(0, 3).join(", ") + (ruleRow.hosts.length > 3 ? " …" : "")], "  ·  ")
               color: root.panel.dim
               font.family: root.panel.ff
               font.pixelSize: Style.font.caption

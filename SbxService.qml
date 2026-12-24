@@ -19,10 +19,15 @@ import "DemoData.js" as DemoData
 //
 // sbx calls can hang: in 0.45.1 listing the ports of a running sandbox never
 // returned and left the daemon's API stuck for every later command. So every
-// call runs under `timeout -k` and `setpriv --pdeathsig KILL` (the process
-// dies with its parent, nothing lingers after a shell restart), a daemon that
-// does not answer the health check in time is reported as "unresponsive", and
-// polling then slows to a minute.
+// call runs under `timeout -k`, and that and the call itself under `setpriv
+// --pdeathsig KILL` (each dies with its parent, nothing lingers after a shell
+// restart or crash), a daemon that does not answer two health checks in a row
+// is reported as "unresponsive", and polling then slows down.
+//
+// What comes back is limited: an agent decides how many hosts it asks for and
+// what they are called, and everything here ends up in the desktop shell's
+// own process. So each reply is cut at a size, only so many rows are kept,
+// and a list that did not change is not set again.
 //
 // The poll never starts the daemon: a bar widget must not keep a VM daemon
 // alive on its own. It finds the daemon where sbx does for the shell's
@@ -79,7 +84,9 @@ Item {
   property string clientVersion: ""
   property string serverVersion: ""
   property var sandboxes: []
-  property var approvals: []
+  property var approvals: []               // at most Sbx.MAX_APPROVALS of the requests that wait
+  property int approvalsTotal: 0           // how many wait in all
+  property bool approvalsCut: false        // and there were more than one poll reads
   property var details: ({})               // name → `sbx inspect --json`
   property string error: ""
   // The daemon answers but refuses until you sign in to Docker (`sbx login`).
@@ -129,10 +136,14 @@ Item {
   // only its free lock shows that it is gone. One that started while the
   // file said off stays quiet until it stops, whatever the file says later:
   // the poll remembers it by its id (quietDaemon), so that a later save, of
-  // another setting or of the opt-out again, asks for no restart.
+  // another setting or of the opt-out again, asks for no restart. One that
+  // was there while the file said on reports until it stops (loudDaemon),
+  // also when the clock was set back since, which makes a file saved later
+  // look older than the daemon.
   property string quietDaemon: ""
+  property string loudDaemon: ""
   readonly property bool daemonQuiet: placeKnown && (daemonPresence === "absent"
-    || (daemonPresence === "present" && daemonId !== "" && daemonSince > 0
+    || (daemonPresence === "present" && daemonId !== "" && daemonId !== loudDaemon && daemonSince > 0
         && (daemonId === quietDaemon || (settingsSince > 0 && daemonSince > settingsSince))))
   // "" lets sbx run. "ask": the reports are on (or the setting is unknown)
   // and the user has not chosen. "restart": telemetry.disabled is saved, but
@@ -158,7 +169,24 @@ Item {
   // Once sbx may run, the list and the approvals are read right away. Later,
   // not at once: the change can come from inside the poll's own onExited,
   // where Quickshell already counts that process as stopped.
-  onCliAllowedChanged: if (cliAllowed && autoPoll && !demo) Qt.callLater(svc.refresh)
+  onCliAllowedChanged: {
+    if (!cliAllowed) Qt.callLater(svc.stopReads)
+    else if (autoPoll && !demo) Qt.callLater(svc.refresh)
+  }
+
+  // Once sbx may not run (the Allow was taken back, another daemon started),
+  // a read that makes several calls ends before its next one. What it brought
+  // is dropped (see its onExited), and it is due again.
+  function stopReads() {
+    if (cliAllowed) return
+    listProc.running = false
+    var reads = [policyProc, catalogProc]
+    for (var i = 0; i < reads.length; i++) {
+      if (!reads[i].running) continue
+      reads[i].triedAt = 0
+      reads[i].running = false
+    }
+  }
 
   readonly property int runningCount: {
     var n = 0
@@ -176,16 +204,34 @@ Item {
   // missing | offline | idle | running | alert (see EnclaveIcon)
   readonly property string status: !installed ? "missing"
     : daemon === "stopped" || (daemon === "running" && signedOut) ? "offline"
-    : daemon === "unresponsive" || approvals.length > 0 || hungNames.length > 0 ? "alert"
+    : daemon === "unresponsive" || approvalsTotal > 0 || hungNames.length > 0 ? "alert"
     : runningCount > 0 ? "running" : "idle"
 
   // Every poll asks for health and approvals. GET /sandbox makes the daemon
   // upload a telemetry event, and that upload reads a Docker token from the
   // keyring (8 Secret Service sessions), so the list is read only when it is
   // older than listMaxAge or when refresh() asks for it (popup opened, after
-  // an action, middle click, `r`).
+  // an action, middle click, `r`). listAt is when the last read that worked
+  // began: what happened before that is in the list. A refresh() during a
+  // read may be about something that read missed, so another one follows.
   property double listAt: 0
   property bool listDue: true
+  property bool pollAgain: false
+
+  // The sandboxes that did not say "stopped" in the last list of the daemon
+  // `daemon` (its daemonId). A daemon that hangs or wants a sign-in lists
+  // nothing, but what it ran keeps running.
+  property var lastActive: ({ daemon: "", names: [] })
+
+  // The names of the sandboxes that stopping the daemon would stop, or null
+  // when that is not known.
+  function activeNames() {
+    if (demo || (daemon === "running" && !signedOut && listAt > 0))
+      return sandboxes.filter(function(s) { return Sbx.statusKind(s.status) !== "stopped" }).map(function(s) { return s.name })
+    if (daemonPresence === "absent") return []
+    return daemonId !== "" && lastActive.daemon === daemonId ? lastActive.names : null
+  }
+
   // While a sandbox started from here comes up ("Starting" on its card), the
   // list is read on every poll, so the card turns to running as soon as the
   // sandbox does, not at the next regular read up to 10 s later.
@@ -199,7 +245,8 @@ Item {
     if (demo) return
     if (!resolved || !installed) return
     if (withList) listDue = true
-    if (!daemonProc.running && !listProc.running) daemonProc.running = true
+    if (listProc.running) { if (withList) pollAgain = true; return }
+    if (!daemonProc.running) daemonProc.running = true
   }
 
   function refresh() { poll(true) }
@@ -208,8 +255,16 @@ Item {
   // sign-in, a stored key, the dashboard): every tab reads afresh next time.
   function invalidate() {
     listDue = true
-    policyAt = 0; catalogAt = 0; pruneAt = 0
-    inspectedAt = ({})
+    policyProc.triedAt = 0; catalogProc.triedAt = 0; pruneProc.triedAt = 0
+    inspected = ({})
+  }
+
+  // The requests, set only when they changed: a new list builds every row
+  // anew, under the pointer.
+  function setApprovals(list, total, cut) {
+    if (JSON.stringify(list) !== JSON.stringify(approvals)) approvals = list
+    approvalsTotal = total
+    approvalsCut = cut
   }
 
   // Looks for the sbx CLI again, e.g. after installing it while the shell runs.
@@ -223,11 +278,12 @@ Item {
   onDemoChanged: {
     if (demo) loadDemo()
     else {
-      sandboxes = []; approvals = []; details = ({}); blockedHosts = []; allowedHosts = []; rules = []
+      sandboxes = []; setApprovals([], 0, false); details = ({}); blockedHosts = []; allowedHosts = []; rules = []
       templates = []; mcpServers = []; mcpGateway = null; secrets = []; health = []; healthSummary = null
       pruneCandidates = []; daemon = "unknown"; clientVersion = ""; serverVersion = ""; signedOut = false
-      daemonLog = defaultLog; inspectedAt = ({})
-      versionAsked = false; listAt = 0; policyAt = 0; catalogAt = 0; pruneAt = 0
+      daemonLog = defaultLog
+      versionTriedAt = 0; listAt = 0; setReadTimes(0)
+      invalidate()
       refresh()
     }
   }
@@ -245,9 +301,10 @@ Item {
     serverVersion = d.version.server
     sandboxes = d.sandboxes
     details = d.details
-    approvals = d.approvals
-    blockedHosts = d.blocked
-    allowedHosts = d.allowed
+    setApprovals(d.approvals.map(function(a) { return Object.assign({ plain: Sbx.isPlainHost(a.title) }, a) }), d.approvals.length, false)
+    var activity = Sbx.policyActivity(d)
+    blockedHosts = activity.blocked
+    allowedHosts = activity.allowed
     rules = d.rules
     secrets = d.secrets
     mcpServers = d.mcp.servers
@@ -257,13 +314,24 @@ Item {
     health = []
     healthSummary = null
     error = ""
-    policyAt = Date.now()
-    catalogAt = Date.now()
-    pruneAt = Date.now()
+    setReadTimes(Date.now())
+  }
+
+  // For the tabs: everything was read at this time (0: nothing yet), and
+  // nothing went wrong.
+  function setReadTimes(at) {
+    policyAt = at; rulesAt = at; templatesAt = at; mcpAt = at; secretsAt = at; pruneAt = at
+    policyError = ""; rulesError = ""; templatesError = ""; mcpError = ""; secretsError = ""; healthError = ""; pruneError = ""
   }
 
   // ------------------------------------------------------------------ helpers
   readonly property var guard: ["setpriv", "--pdeathsig", "KILL", "--"]
+
+  // argv with a time limit, and gone with the shell: `timeout` dies with the
+  // shell, and argv with `timeout`.
+  function bounded(seconds, argv) {
+    return guard.concat(["timeout", "-k", "3", String(seconds)], guard, argv)
+  }
 
   // No SBX_NO_TELEMETRY here: sbx 0.57 retired it, and while it is set every
   // command except `version` fails until the opt-out is saved. The opt-out is
@@ -278,31 +346,38 @@ Item {
 
   function timed(seconds, argv) {
     if (!svc.cliAllowed) return svc.refused
-    return ["timeout", "-k", "3", String(seconds)].concat(guard, [svc.sbx], argv)
+    return bounded(seconds, [svc.sbx].concat(argv))
   }
 
-  // Several sbx calls in one process, outputs split by a record separator
-  // line. calls: argv arrays; every word is shell-quoted, the sbx path is $1.
+  // One or more sbx calls that only read, in one process, for
+  // Sbx.batchReplies: a separator line follows each call on both outputs, on
+  // stderr with its exit code. Of each reply at most 4 MiB are read (sbx ends
+  // when nobody reads on). calls: argv arrays; every word is shell-quoted,
+  // the sbx path is $1.
   function batch(seconds, calls) {
     if (!svc.cliAllowed) return svc.refused
     var script = calls.map(function(argv) {
-      return 'setpriv --pdeathsig KILL -- "$1" ' + argv.map(Sbx.shellWord).join(" ")
-    }).join("; printf '\\n\\x1e\\n'; ")
-    return ["timeout", "-k", "3", String(seconds)].concat(guard, ["bash", "-c", script, "sbx-enclave", svc.sbx])
+      return 'setpriv --pdeathsig KILL -- "$1" ' + argv.map(Sbx.shellWord).join(" ") + " | head -c 4194304; "
+        + "c=${PIPESTATUS[0]}; printf '\\n\\x1e\\n'; printf '\\n\\x1e%s\\n' \"$c\" >&2"
+    }).join("; ")
+    return bounded(seconds, ["bash", "-c", script, "sbx-enclave", svc.sbx])
   }
 
-  // Several GETs on the daemon socket in one process, outputs split like
-  // batch(). calls: [{ path, seconds, stream }]; a stream (NDJSON) is read for
-  // `seconds` and then cut, so its timeout is expected and stays quiet. $1 is
-  // the daemon's folder: the socket is named relative to it, like in
-  // daemon-probe.sh, so a long path does not run into the limit on socket
-  // paths.
+  // Several GETs on the daemon socket in one process, a separator line
+  // between their replies. calls: [{ path, seconds, limit, stream }]; a stream
+  // (NDJSON) is read for `seconds` and then cut, so its timeout is expected
+  // and stays quiet. Of each reply at most `limit` bytes are read; a stream
+  // with more to come ends in {"action":"cut"} (curl then fails with 23, it
+  // could not write on). $1 is the daemon's folder: the socket is named
+  // relative to it, like in daemon-probe.sh, so a long path does not run into
+  // the limit on socket paths.
   function api(seconds, calls) {
     var script = '[ -n "$1" ] && cd -- "$1" || exit 0; ' + calls.map(function(c) {
       return "setpriv --pdeathsig KILL -- curl " + (c.stream ? "-sN" : "-sS") + " --max-time " + Math.max(1, Math.round(Number(c.seconds) || 1))
-        + " --unix-socket sandboxd.sock " + Sbx.shellWord("http://localhost" + c.path)
+        + " --unix-socket sandboxd.sock " + Sbx.shellWord("http://localhost" + c.path) + (c.stream ? " 2>/dev/null" : "") + " | head -c " + c.limit
+        + (c.stream ? "; case ${PIPESTATUS[0]} in 23|141) printf '\\n{\"action\":\"cut\"}\\n';; esac" : "")
     }).join("; printf '\\n\\x1e\\n'; ") + "; true"
-    return ["timeout", "-k", "3", String(seconds)].concat(guard, ["bash", "-c", script, "sbx-enclave", svc.daemonDir])
+    return bounded(seconds, ["bash", "-c", script, "sbx-enclave", svc.daemonDir])
   }
 
   // The poll's own reads, in one process (daemon-probe.sh): the daemon's
@@ -311,7 +386,7 @@ Item {
   // Sbx.parseProbe reads the output, Sbx.daemonPresence tells from it whether
   // a daemon runs. An empty folder or file (places.problem) leaves the
   // daemon unknown.
-  readonly property var probeCommand: ["timeout", "-k", "3", "10"].concat(guard,
+  readonly property var probeCommand: bounded(10,
     ["bash", pluginDir + "daemon-probe.sh", placeKnown ? places.daemonDir : "", places.settings])
 
   function parseJson(text) {
@@ -321,11 +396,17 @@ Item {
   // What the daemon listed goes while it may not be read (see cliAllowed).
   function clearList() {
     if (sandboxes.length) sandboxes = []
-    if (approvals.length) approvals = []
+    setApprovals([], 0, false)
     signedOut = false
+    error = ""
     listAt = 0
     listDue = true
   }
+
+  // Why an action cannot start now, "" when nothing but a running one could
+  // be in its way. The panel says it when a click is refused.
+  readonly property string blockedBy: !resolved ? "Still looking for sbx. Try again in a moment."
+    : !installed ? "sbx is not installed." : ""
 
   // ------------------------------------------------------------------ inspect queue
   // `sbx inspect` is a CLI call, so it runs only when a card is unfolded, and
@@ -333,21 +414,49 @@ Item {
   // and shut must not turn into a stream of CLI calls). An action on a
   // sandbox drops its entry, so the next unfold reads it afresh.
   property var inspectQueue: []
-  property var inspectedAt: ({})          // name → Date.now() of the last inspect
+  property var inspected: ({})            // name → { at, id, status } of the sandbox when it was inspected last
   readonly property int inspectMaxAge: 15000
+  readonly property int uptimeMaxAge: 60000
 
   function inspect(name) {
-    if (demo || !cliAllowed || !name || Sbx.nameProblem(name) !== "" || inspectQueue.indexOf(name) >= 0) return
-    if (fresh(inspectedAt[name] || 0, inspectMaxAge)) return
+    if (demo || !cliAllowed || !Sbx.isSandboxName(name) || inspectQueue.indexOf(name) >= 0) return
+    if (fresh(inspected[name] ? inspected[name].at : 0, inspectMaxAge)) return
     inspectQueue = inspectQueue.concat([name])
     if (!inspectProc.running) nextInspect()
   }
 
   function forgetInspect(name) {
-    if (inspectedAt[name] === undefined) return
-    var next = Object.assign({}, inspectedAt)
+    if (inspected[name] === undefined) return
+    var next = Object.assign({}, inspected)
     delete next[name]
-    inspectedAt = next
+    inspected = next
+  }
+
+  // After each list: details go with the sandbox they are about (a new one
+  // may have the name of one that was removed), and how long it has been up
+  // and who is in it only hold for a while.
+  function trimDetails() {
+    var next = {}
+    var changed = false
+    for (var name in details) {
+      var box = Sbx.findSandbox(sandboxes, name)
+      var seen = inspected[name]
+      var d = details[name]
+      if (!box || (seen && seen.id !== box.id)) {
+        changed = true
+        forgetInspect(name)
+        continue
+      }
+      if ((d.uptime !== undefined || d.sessions !== undefined)
+          && (!seen || seen.status !== box.status || !fresh(seen.at, uptimeMaxAge))) {
+        d = Object.assign({}, d)
+        delete d.uptime
+        delete d.sessions
+        changed = true
+      }
+      next[name] = d
+    }
+    if (changed) details = next
   }
 
   function nextInspect() {
@@ -361,8 +470,12 @@ Item {
   Process {
     id: resolveProc
     // A login shell sees PATH additions from ~/.bash_profile (tarball installs
-    // put sbx in ~/.docker/sbx/bin).
-    command: ["bash", "-lc", "command -v sbx || for p in \"$HOME/.docker/sbx/bin/sbx\" /usr/local/bin/sbx /usr/bin/sbx; do [ -x \"$p\" ] && { echo \"$p\"; break; }; done; true"]
+    // put sbx in ~/.docker/sbx/bin). It runs the user's own profile, which may
+    // print something, wait for a key or never end; then the usual places
+    // count. `type -P` only finds files, no alias or function called sbx.
+    command: svc.bounded(20, ["bash", "-c", "p=$(timeout -k 2 10 bash -lc 'type -P sbx' < /dev/null 2>/dev/null | tail -n 1); "
+      + "for c in \"$p\" \"$(type -P sbx)\" \"$HOME/.docker/sbx/bin/sbx\" /usr/local/bin/sbx /usr/bin/sbx; do "
+      + "case $c in /*/sbx) [ -f \"$c\" ] && [ -x \"$c\" ] && { printf '%s\\n' \"$c\"; break; };; esac; done; true"])
     stdout: StdioCollector { id: resolveOut; waitForEnd: true }
     onExited: {
       var lines = String(resolveOut.text || "").trim().split("\n")
@@ -374,21 +487,23 @@ Item {
     }
   }
 
-  // The client version, once, when Launch or Setup first loads the catalog.
-  property bool versionAsked: false
+  // The client version, when Launch or Setup loads the catalog: once an hour
+  // (sbx may be updated while the shell runs), sooner when it was not found.
+  property double versionTriedAt: 0
 
   function loadVersion() {
-    if (demo || versionAsked || !resolved || !installed || !cliAllowed) return
-    versionAsked = true
+    if (demo || !resolved || !installed || !cliAllowed || versionProc.running) return
+    if (fresh(versionTriedAt, clientVersion !== "" ? 3600000 : 60000)) return
+    versionTriedAt = Date.now()
     versionProc.running = true
   }
 
   Process {
     id: versionProc
-    command: svc.timed(15, ["version", "--json"])
+    command: svc.batch(15, [["version", "--json"]])
     stdout: StdioCollector { id: versionOut; waitForEnd: true }
     onExited: {
-      var v = svc.parseJson(versionOut.text)
+      var v = svc.parseJson(String(versionOut.text || "").split("\n\x1e\n")[0])
       if (!v || svc.demo) return
       svc.clientVersion = v.client && v.client.version ? String(v.client.version) : ""
       if (v.server && v.server.version) svc.serverVersion = String(v.server.version)
@@ -403,6 +518,11 @@ Item {
   //   unknown       anything else: starting, stopping, an answer that makes
   //                 no sense, a poll that could not tell
   // A poll cut short keeps the settings it read last, but not the daemon.
+  // One health check without a good answer is no verdict on a daemon that
+  // still holds its lock (a busy computer, or one that just woke up): the
+  // poll looks again after a second and only then says so (missedPolls).
+  property int missedPolls: 0
+
   Process {
     id: daemonProc
     command: svc.probeCommand
@@ -412,6 +532,7 @@ Item {
       var probe = Sbx.parseProbe(daemonOut.text)
       var found = svc.placeKnown ? Sbx.daemonPresence(probe)
         : { presence: "unknown", id: "", since: 0, why: "" }
+      var same = found.presence === "present" && found.id === svc.daemonId
       if (probe) {
         svc.settingsText = probe.settingsText
         svc.settingsSince = probe.settingsTime
@@ -421,10 +542,13 @@ Item {
       svc.daemonSince = found.since
       svc.presenceWhy = found.why
       svc.unclearPolls = found.presence === "unknown" ? svc.unclearPolls + 1 : 0
-      // the file said off before this daemon took its lock: it stays quiet
-      if (found.presence === "present" && svc.telemetry === "off" && svc.settingsSince > 0 && found.since > svc.settingsSince)
-        svc.quietDaemon = found.id
+      // the file said off before this daemon took its lock: it stays quiet;
+      // it says on, and this is no quiet one: it reports
+      if (found.presence === "present" && svc.daemonQuiet && svc.telemetry === "off") svc.quietDaemon = found.id
+      else if (found.presence === "present" && svc.telemetry === "on" && found.id !== svc.quietDaemon) svc.loudDaemon = found.id
       var h = Sbx.healthReply(probe)
+      svc.missedPolls = h || found.presence === "absent" ? 0 : svc.missedPolls + 1
+      if (!h && same && svc.missedPolls === 1 && svc.daemon === "running" && svc.autoPoll) { unclearRetry.restart(); return }
       if (found.presence === "absent") svc.daemon = "stopped"
       else if (h) svc.daemon = "running"
       else if ((probe && probe.curlExit === 28) || exitCode === 124 || exitCode === 137) svc.daemon = "unresponsive"
@@ -437,17 +561,13 @@ Item {
         // The daemon reports /sandbox and /user-prompts: not before the choice.
         if (!svc.cliAllowed) { svc.clearList(); return }
         var withList = svc.listDue || !svc.fresh(svc.listAt, svc.listMaxAge)
-        var calls = [{ path: "/user-prompts", seconds: 2, stream: true }]
-        if (withList) calls.unshift({ path: "/sandbox", seconds: 10 })
+        var calls = [{ path: "/user-prompts", seconds: 2, limit: 524288, stream: true }]
+        if (withList) calls.unshift({ path: "/sandbox", seconds: 10, limit: 4194304 })
         listProc.withList = withList
         listProc.command = svc.api(20, calls)
+        listProc.startedAt = Date.now()
         listProc.running = true
-      } else {
-        svc.sandboxes = []
-        svc.approvals = []
-        svc.signedOut = false
-        svc.listAt = 0
-      }
+      } else svc.clearList()
     }
   }
 
@@ -464,10 +584,11 @@ Item {
   Process {
     id: listProc
     property bool withList: false
+    property double startedAt: 0
     stdout: StdioCollector { id: listOut; waitForEnd: true }
     stderr: StdioCollector { id: listErr; waitForEnd: true }
     onExited: {
-      if (svc.demo) return
+      if (svc.demo || !svc.cliAllowed) { svc.pollAgain = false; return }
       var parts = String(listOut.text || "").split("\n\x1e\n")
       var refused = ""
       if (listProc.withList) {
@@ -476,10 +597,12 @@ Item {
         if (list) {
           svc.sandboxes = list.map(Sbx.sandboxFromApi)
           svc.signedOut = false
-          svc.clearFinishedAttachJobs()
           svc.error = ""
-          svc.listAt = Date.now()
+          svc.listAt = listProc.startedAt
           svc.listDue = false
+          svc.lastActive = { daemon: svc.daemonId, names: svc.activeNames() }
+          svc.clearFinishedAttachJobs()
+          svc.trimDetails()
         } else {
           refused = body && body.message ? String(body.message) : ""
           svc.error = Sbx.errorLine(refused) || Sbx.errorLine(listErr.text) || "The daemon did not list its sandboxes"
@@ -488,7 +611,7 @@ Item {
       var stream = parts.length ? parts[0] : ""
       var prompts = Sbx.parsePromptStream(stream)
       if (prompts !== null) {
-        svc.approvals = prompts
+        svc.setApprovals(prompts.list, prompts.total, prompts.cut)
         if (svc.signedOut) { svc.signedOut = false; svc.listDue = true }
       } else if (refused === "") {
         var answer = svc.parseJson(stream)
@@ -499,26 +622,29 @@ Item {
       if (Sbx.signedOut(refused)) {
         svc.signedOut = true
         svc.sandboxes = []
-        svc.approvals = []
+        svc.setApprovals([], 0, false)
         svc.error = ""
-        svc.listAt = Date.now()
+        svc.listAt = listProc.startedAt
         svc.listDue = false
       }
+      // asked for while this ran (later: not inside this onExited)
+      if (svc.pollAgain) { svc.pollAgain = false; svc.listDue = true; Qt.callLater(svc.refresh) }
     }
   }
 
   Process {
     id: inspectProc
     property string target: ""
-    command: svc.timed(15, ["inspect", "--json", "--", inspectProc.target])
+    command: svc.batch(15, [["inspect", "--json", "--", inspectProc.target]])
     stdout: StdioCollector { id: inspectOut; waitForEnd: true }
     onExited: {
-      var d = svc.parseJson(inspectOut.text)
+      var d = svc.parseJson(String(inspectOut.text || "").split("\n\x1e\n")[0])
       if (!svc.demo) {
         // also after a failure, so a broken sandbox is not asked again at once
-        var at = Object.assign({}, svc.inspectedAt)
-        at[inspectProc.target] = Date.now()
-        svc.inspectedAt = at
+        var box = Sbx.findSandbox(svc.sandboxes, inspectProc.target)
+        var at = Object.assign({}, svc.inspected)
+        at[inspectProc.target] = { at: Date.now(), id: box ? box.id : "", status: box ? box.status : "" }
+        svc.inspected = at
         if (d && d.name) {
           var next = Object.assign({}, svc.details)
           next[d.name] = d
@@ -530,41 +656,75 @@ Item {
   }
 
   // ------------------------------------------------------------------ on demand
+  // What a tab shows comes with the time the read that brought it began
+  // (policyAt, …; 0 when none has worked yet) and the reason when the last
+  // one failed (policyError, …). A failed read leaves the rows as they were:
+  // an empty list would say that nothing is there.
+
   // Network: the policy log (blocked and allowed hosts) and the rules.
   property var blockedHosts: []
   property var allowedHosts: []
   property var rules: []
   property double policyAt: 0
+  property double rulesAt: 0
+  property string policyError: ""
+  property string rulesError: ""
 
   // Tab loads are CLI calls: opening a tab reuses data younger than these
-  // limits; `force` (after an action) always reloads.
+  // limits; `force` (after an action) always reloads, once more when a read
+  // that began before the action is still on its way.
   readonly property int policyMaxAge: 15000
   readonly property int catalogMaxAge: 60000
   readonly property int pruneMaxAge: 30000
 
-  function fresh(at, maxAge) { return at > 0 && Date.now() - at < maxAge }
+  function fresh(at, maxAge) { return at > 0 && Date.now() - at < maxAge && Date.now() >= at }
 
-  function loadPolicy(force) {
-    if (!force && fresh(policyAt, policyMaxAge)) return
-    if (!demo && cliAllowed && daemon === "running" && !policyProc.running) policyProc.running = true
+  // Starts a tab's read. proc has `triedAt`, when its last read began, and
+  // `again`, which asks for one more after the one that runs.
+  function load(proc, force, maxAge) {
+    if (demo || !cliAllowed || daemon !== "running") return
+    if (proc.running) { if (force) proc.again = true; return }
+    if (!force && fresh(proc.triedAt, maxAge)) return
+    proc.triedAt = Date.now()
+    proc.running = true
   }
+
+  // What stands in a list's place when it has no rows.
+  function emptyText(at, error, none) {
+    return error !== "" ? "Could not read this: " + error
+      : at > 0 ? none
+      : signedOut ? "Sign in to Docker to see this."
+      : daemon === "running" ? "Loading …"
+      : daemon === "stopped" ? "The daemon is not running." : "The daemon does not answer."
+  }
+
+  function loadPolicy(force) { load(policyProc, force, policyMaxAge) }
 
   Process {
     id: policyProc
+    property double triedAt: 0
+    property bool again: false
     command: svc.batch(25, [["policy", "log", "--json", "--limit", "80"], ["policy", "ls", "--json"]])
     stdout: StdioCollector { id: policyOut; waitForEnd: true }
-    onExited: {
-      if (svc.demo) return
-      var parts = String(policyOut.text || "").split("\n\x1e\n")
-      var log = svc.parseJson(parts[0])
-      if (log) {
-        var activity = Sbx.policyActivity(log)
-        svc.blockedHosts = activity.blocked
-        svc.allowedHosts = activity.allowed
+    stderr: StdioCollector { id: policyErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (policyProc.again) { policyProc.again = false; Qt.callLater(svc.loadPolicy, true) }
+      if (svc.demo || !svc.cliAllowed) return
+      var replies = Sbx.batchReplies(policyOut.text, policyErr.text, exitCode, 2)
+      var log = replies[0]
+      svc.policyError = log.error
+      if (log.ok) {
+        var activity = Sbx.policyActivity(log.json)
+        if (JSON.stringify(activity.blocked) !== JSON.stringify(svc.blockedHosts)) svc.blockedHosts = activity.blocked
+        if (JSON.stringify(activity.allowed) !== JSON.stringify(svc.allowedHosts)) svc.allowedHosts = activity.allowed
+        svc.policyAt = policyProc.triedAt
       }
-      var ls = svc.parseJson(parts.length > 1 ? parts[1] : "")
-      if (ls && ls.rules instanceof Array) svc.rules = ls.rules
-      svc.policyAt = Date.now()
+      var ls = replies[1]
+      svc.rulesError = ls.error
+      if (ls.ok) {
+        svc.rules = ls.json && ls.json.rules instanceof Array ? ls.json.rules.filter(function(r) { return r && typeof r === "object" }) : []
+        svc.rulesAt = policyProc.triedAt
+      }
     }
   }
 
@@ -574,42 +734,55 @@ Item {
   property var mcpServers: []
   property var mcpGateway: null
   property var secrets: []
-  property double catalogAt: 0
-  // Nothing read yet and the read is on its way (three CLI calls, a few
-  // seconds): the tabs say "loading" instead of "none" meanwhile.
-  readonly property bool catalogLoading: catalogAt === 0 && catalogProc.running
+  property double templatesAt: 0
+  property double mcpAt: 0
+  property double secretsAt: 0
+  property string templatesError: ""
+  property string mcpError: ""
+  property string secretsError: ""
 
   function loadCatalog(force) {
     loadVersion()
-    if (!force && fresh(catalogAt, catalogMaxAge)) return
-    if (!demo && cliAllowed && daemon === "running" && !catalogProc.running) catalogProc.running = true
+    load(catalogProc, force, catalogMaxAge)
   }
 
   Process {
     id: catalogProc
+    property double triedAt: 0
+    property bool again: false
     command: svc.batch(30, [["template", "ls", "--json"], ["mcp", "ls", "--json"], ["secret", "ls", "--json"]])
     stdout: StdioCollector { id: catalogOut; waitForEnd: true }
-    onExited: {
-      if (svc.demo) return
-      var parts = String(catalogOut.text || "").split("\n\x1e\n")
-      var t = svc.parseJson(parts[0])
-      if (t) svc.templates = Sbx.templateList(t)
-      var m = svc.parseJson(parts.length > 1 ? parts[1] : "")
-      if (m) {
-        var mcp = Sbx.mcpList(m)
-        svc.mcpServers = mcp.servers
-        svc.mcpGateway = mcp.gateway
+    stderr: StdioCollector { id: catalogErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (catalogProc.again) { catalogProc.again = false; Qt.callLater(svc.loadCatalog, true) }
+      if (svc.demo || !svc.cliAllowed) return
+      var replies = Sbx.batchReplies(catalogOut.text, catalogErr.text, exitCode, 3)
+      function rows(list) { return list instanceof Array ? list.filter(function(r) { return r && typeof r === "object" }) : [] }
+      svc.templatesError = replies[0].error
+      if (replies[0].ok) {
+        svc.templates = rows(Sbx.templateList(replies[0].json))
+        svc.templatesAt = catalogProc.triedAt
       }
-      var s = svc.parseJson(parts.length > 2 ? parts[2] : "")
-      if (s) svc.secrets = (s.secrets instanceof Array ? s.secrets : []).concat(s.custom_secrets instanceof Array ? s.custom_secrets : [])
-      svc.catalogAt = Date.now()
+      svc.mcpError = replies[1].error
+      if (replies[1].ok) {
+        var mcp = Sbx.mcpList(replies[1].json)
+        svc.mcpServers = rows(mcp.servers)
+        svc.mcpGateway = mcp.gateway
+        svc.mcpAt = catalogProc.triedAt
+      }
+      svc.secretsError = replies[2].error
+      if (replies[2].ok) {
+        var s = replies[2].json || {}
+        svc.secrets = rows(s.secrets).concat(rows(s.custom_secrets))
+        svc.secretsAt = catalogProc.triedAt
+      }
     }
   }
 
   // Setup: `sbx diagnose` (collects daemon diagnostics, takes a few seconds).
   property var health: []
   property var healthSummary: null
-  property double healthAt: 0
+  property string healthError: ""
   readonly property bool diagnosing: diagnoseProc.running || demoDiagnose.running
 
   function diagnose() {
@@ -624,45 +797,49 @@ Item {
       var d = DemoData.build()
       svc.health = d.health
       svc.healthSummary = d.healthSummary
-      svc.healthAt = Date.now()
     }
   }
 
+  // The checks of the last run only: an old "all fine" does not stay on the
+  // screen when a new run fails.
   Process {
     id: diagnoseProc
-    command: svc.timed(60, ["diagnose", "--json"])
+    command: svc.batch(60, [["diagnose", "--json"]])
     stdout: StdioCollector { id: diagnoseOut; waitForEnd: true }
-    onExited: {
+    stderr: StdioCollector { id: diagnoseErr; waitForEnd: true }
+    onExited: function(exitCode) {
       if (svc.demo) return
-      var d = svc.parseJson(diagnoseOut.text)
-      if (d && d.checks instanceof Array) {
-        svc.health = d.checks
-        svc.healthSummary = d.summary || null
-      }
-      svc.healthAt = Date.now()
+      var reply = Sbx.batchReplies(diagnoseOut.text, diagnoseErr.text, exitCode, 1)[0]
+      var ok = reply.ok && reply.json !== null && reply.json.checks instanceof Array
+      svc.healthError = ok ? "" : reply.error || "sbx gave no readable answer"
+      svc.health = ok ? reply.json.checks.filter(function(c) { return c && typeof c === "object" }) : []
+      svc.healthSummary = ok && reply.json.summary ? reply.json.summary : null
     }
   }
 
   // Setup: what `sbx prune` would remove.
   property var pruneCandidates: []
   property double pruneAt: 0
-  // like catalogLoading, for the dry run
-  readonly property bool pruneLoading: pruneAt === 0 && pruneProc.running
+  property string pruneError: ""
 
-  function loadPrune(force) {
-    if (!force && fresh(pruneAt, pruneMaxAge)) return
-    if (!demo && cliAllowed && daemon === "running" && !pruneProc.running) pruneProc.running = true
-  }
+  function loadPrune(force) { load(pruneProc, force, pruneMaxAge) }
 
   Process {
     id: pruneProc
-    command: svc.timed(20, ["prune", "--dry-run", "--json"])
+    property double triedAt: 0
+    property bool again: false
+    command: svc.batch(20, [["prune", "--dry-run", "--json"]])
     stdout: StdioCollector { id: pruneOut; waitForEnd: true }
-    onExited: {
+    stderr: StdioCollector { id: pruneErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (pruneProc.again) { pruneProc.again = false; Qt.callLater(svc.loadPrune, true) }
       if (svc.demo) return
-      var d = svc.parseJson(pruneOut.text)
-      svc.pruneCandidates = d && d.would_remove instanceof Array ? d.would_remove : []
-      svc.pruneAt = Date.now()
+      var reply = Sbx.batchReplies(pruneOut.text, pruneErr.text, exitCode, 1)[0]
+      svc.pruneError = reply.error
+      if (!reply.ok) return
+      var d = reply.json
+      svc.pruneCandidates = d && d.would_remove instanceof Array ? d.would_remove.filter(function(c) { return c && typeof c === "object" }) : []
+      svc.pruneAt = pruneProc.triedAt
     }
   }
 
@@ -700,6 +877,15 @@ Item {
     }
   }
 
+  // The timeout counts also when no list comes: the daemon hangs, or wants a
+  // sign-in.
+  Timer {
+    interval: 1000
+    repeat: true
+    running: svc.starting && !svc.demo
+    onTriggered: svc.clearFinishedAttachJobs()
+  }
+
   // Returns false when the key is busy or the call is not possible (also
   // while usage reports are undecided, see cliAllowed).
   function act(key, argv, seconds, done) {
@@ -724,10 +910,13 @@ Item {
   // flush (the process just exited), also emits a trailing line that never
   // got its "\n" — plain SplitParser buffers that remainder internally and
   // drops it on exit, which can hide the one line that matters most: sbx's
-  // final error. Returns the new buffer (empty when flushed).
+  // final error. Returns the new buffer (empty when flushed). Of a line that
+  // never ends, and of all the lines a job keeps, the last 64 KiB stay
+  // (maxText): the error comes last.
+  readonly property int maxText: 65536
   function drainLines(buf, chunk, flush, onLine) {
     var lines = String(buf || "").concat(chunk || "").split("\n")
-    var rest = lines.pop()
+    var rest = lines.pop().slice(-maxText)
     for (var i = 0; i < lines.length; i++) onLine(lines[i])
     if (!flush) return rest
     if (rest !== "") onLine(rest)
@@ -746,7 +935,7 @@ Item {
 
   function finishJob(job, exitCode, out, err) {
     setJob(job.key, null)
-    pruneAt = 0     // what is stopped may have changed: Setup re-reads the dry run
+    pruneProc.triedAt = 0     // what is stopped may have changed: Setup re-reads the dry run
     var target = /^(stop|rm|ports):(.+)$/.exec(job.key)
     if (target) forgetInspect(target[2])
     var ok = exitCode === 0
@@ -767,8 +956,8 @@ Item {
       property string err: ""
       property string outBuf: ""
       property string errBuf: ""
-      function onOutLine(line) { job.out += line + "\n"; svc.jobRead(job.key, line) }
-      function onErrLine(line) { job.err += line + "\n"; svc.jobRead(job.key, line) }
+      function onOutLine(line) { job.out = (job.out + line + "\n").slice(-svc.maxText); svc.jobRead(job.key, line) }
+      function onErrLine(line) { job.err = (job.err + line + "\n").slice(-svc.maxText); svc.jobRead(job.key, line) }
       stdout: SplitParser { splitMarker: ""; onRead: function(data) { job.outBuf = svc.drainLines(job.outBuf, data, false, job.onOutLine) } }
       stderr: SplitParser { splitMarker: ""; onRead: function(data) { job.errBuf = svc.drainLines(job.errBuf, data, false, job.onErrLine) } }
       onExited: function(exitCode) {
@@ -788,8 +977,10 @@ Item {
   //
   // `sbx create` leaves the new sandbox running until sbx notices that no
   // session needs it (the docs give no timeout), so it showed as running for
-  // a while after "Create only". With `stopAfter` the plugin stops it right
-  // away as a last step of its own: created means off until first use.
+  // a while after "Create only". With `mayStop` the plugin stops it right
+  // away as a last step of its own: created means off until first use. It is
+  // a function, asked when the sandbox is there: a create takes minutes, and
+  // the sandbox may have been protected by then.
   readonly property var sbxCreateStepTitles: ["RESOLVE SETUP", "PREPARE IMAGE", "CREATE SANDBOX"]   // sbx 0.45
   readonly property string createStopTitle: "STOP SANDBOX"
   property bool createStopAfter: false
@@ -797,22 +988,27 @@ Item {
   property string createName: ""
   property double createStartedAt: 0
   property string createLast: ""
+  property string createError: ""       // the last line sbx marked as an error
   property string createStep: ""        // title of the step in progress
   property int createDone: 0            // steps closed with ✓
   readonly property int createSteps: Math.max(createStepTitles.length, createDone + (createStep !== "" ? 1 : 0))
   readonly property bool creating: createProc.running || createStopProc.running
 
-  // Returns false while a create runs or when sbx is not usable.
-  function create(name, argv, done, stopAfter) {
+  // Returns false while a create runs or when sbx is not usable. `done(ok,
+  // message, stopped)` runs at the end. An image can be a few GB, so there is
+  // half an hour for it.
+  function create(name, argv, done, mayStop) {
     if (demo || !resolved || !installed || !cliAllowed || creating) return false
     createName = String(name || "")
-    createStopAfter = !!stopAfter
+    createStopAfter = !!mayStop
+    createProc.mayStop = mayStop || null
     createStartedAt = Date.now()
     createLast = ""
+    createError = ""
     createStep = ""
     createDone = 0
     createProc.done = done || null
-    createProc.command = timed(600, argv)
+    createProc.command = timed(1800, argv)
     createProc.running = true
     return true
   }
@@ -828,12 +1024,15 @@ Item {
       createDone = Math.min(createDone + 1, sbxCreateStepTitles.length)
       createStep = createDone < sbxCreateStepTitles.length ? sbxCreateStepTitles[createDone] : ""
     }
+    // sbx prints what to try next below the error
+    if (/^(error|fatal):/i.test(line)) createError = line
     createLast = line
   }
 
   Process {
     id: createProc
     property var done: null
+    property var mayStop: null
     property string outBuf: ""
     property string errBuf: ""
     stdout: SplitParser { splitMarker: ""; onRead: function(data) { createProc.outBuf = svc.drainLines(createProc.outBuf, data, false, svc.createRead) } }
@@ -842,9 +1041,9 @@ Item {
       createProc.outBuf = svc.drainLines(createProc.outBuf, "", true, svc.createRead)
       createProc.errBuf = svc.drainLines(createProc.errBuf, "", true, svc.createRead)
       var ok = exitCode === 0
-      var message = ok ? "" : exitCode === 124 || exitCode === 137 ? "sbx did not answer in time"
-        : Sbx.errorLine(svc.createLast) || "sbx exited with code " + exitCode
-      if (ok && svc.createStopAfter) {
+      var message = ok ? "" : exitCode === 124 || exitCode === 137 ? "it was not done after 30 minutes"
+        : Sbx.errorLine(svc.createError) || Sbx.errorLine(svc.createLast) || "sbx exited with code " + exitCode
+      if (ok && createProc.mayStop && createProc.mayStop()) {
         svc.createDone = svc.sbxCreateStepTitles.length
         svc.createStep = svc.createStopTitle
         svc.createLast = "Stopping " + svc.createName + " until its first use"
@@ -866,18 +1065,19 @@ Item {
     stderr: StdioCollector { id: createStopErr; waitForEnd: true }
     onExited: function(exitCode) {
       svc.setJob("stop:" + svc.createName, null)
-      if (exitCode === 0) { svc.createDone = svc.createStepTitles.length; svc.finishCreate(true, ""); return }
+      if (exitCode === 0) { svc.createDone = svc.createStepTitles.length; svc.finishCreate(true, "", true); return }
       var why = exitCode === 124 || exitCode === 137 ? "sbx did not answer in time"
         : Sbx.errorLine(createStopErr.text) || Sbx.errorLine(createStopOut.text) || "exit code " + exitCode
       svc.finishCreate(true, "It keeps running until sbx stops it on its own (" + why + ").")
     }
   }
 
-  function finishCreate(ok, message) {
+  function finishCreate(ok, message, stopped) {
     var done = createProc.done
     createProc.done = null
-    pruneAt = 0     // what is stopped may have changed: Setup re-reads the dry run
-    if (done) done(ok, message)
+    createProc.mayStop = null
+    pruneProc.triedAt = 0     // what is stopped may have changed: Setup re-reads the dry run
+    if (done) done(ok, message, stopped === true)
     refresh()
   }
 
@@ -903,7 +1103,7 @@ Item {
   Process {
     id: optOutProc
     property var done: null
-    command: ["timeout", "-k", "3", "60"].concat(svc.guard, ["env", "SBX_NO_TELEMETRY=1", svc.sbx, "settings", "set", "telemetry.disabled", "true"])
+    command: svc.bounded(60, ["env", "SBX_NO_TELEMETRY=1", svc.sbx, "settings", "set", "telemetry.disabled", "true"])
     stdout: StdioCollector { id: optOutOut; waitForEnd: true }
     stderr: StdioCollector { id: optOutErr; waitForEnd: true }
     onExited: function(exitCode) {
@@ -919,7 +1119,7 @@ Item {
 
   // ------------------------------------------------------------------ cadence
   Timer {
-    interval: svc.daemon === "unresponsive" ? 60000
+    interval: svc.daemon === "unresponsive" ? (svc.panelOpen ? 15000 : 60000)
       : svc.starting ? 2000 : svc.panelOpen ? 3000 : Math.max(5, svc.refreshSeconds) * 1000
     running: svc.resolved && svc.installed && svc.autoPoll && !svc.demo
     repeat: true

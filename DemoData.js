@@ -1,7 +1,7 @@
 .pragma library
 
 // Made-up but realistic sbx state for demo mode (screenshots, trying the
-// popup without Docker Sandboxes). Shapes follow sbx 0.45.1 JSON output; versions as of 0.54.1.
+// popup without Docker Sandboxes). Shapes follow the JSON of sbx 0.45.1.
 
 function iso(msAgo) { return new Date(Date.now() - msAgo).toISOString() }
 var MIN = 60000, HOUR = 3600000, DAY = 86400000

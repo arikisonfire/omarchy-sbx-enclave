@@ -19,8 +19,9 @@ FOLDER_ID="io.github.arikisonfire.bar-folder"
 mode=${1:?on or off required}
 name=${2:?sandbox name required}
 [[ $mode == on || $mode == off ]] || fail "invalid mode: $mode"
-# sbx names: a letter or digit first, then letters, digits, hyphens and periods
-[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || fail "invalid sandbox name: $name"
+# a letter or digit first, then letters, digits, hyphens, periods and (older
+# versions of sbx) underscores; never one of the separators below
+[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "invalid sandbox name: $name"
 
 # The lock Bar Folder's layout.sh takes too: the config directory itself, so
 # the two never overwrite each other and no lock file is created.
@@ -40,9 +41,12 @@ jq -e "$NORMALIZE
 " --arg plugin "$PLUGIN_ID" --arg folder "$FOLDER_ID" "$(source_file)" >/dev/null \
   || fail "sbxEnclave has no entry in the bar layout of shell.json"
 
+# The names may also have been typed with semicolons or spaces between them,
+# or as a JSON list (Sbx.nameList reads them the same way).
 commit "$NORMALIZE
   | def entry_id: if type == \"object\" then (.id // \"\") else tostring end;
-  def names: if type == \"string\" then split(\",\") | map(gsub(\"^\\\\s+|\\\\s+\$\"; \"\")) | map(select(. != \"\")) else [] end;
+  def names: (if type == \"array\" then map(tostring) | join(\",\") elif type == \"string\" then . else \"\" end)
+    | [splits(\"[,;\\\\s]+\")] | map(select(. != \"\"));
   def toggled: (names | map(select(. != \$name))) + (if \$on then [\$name] else [] end) | join(\", \");
   .bar.layout |= with_entries(.value |= map(
     if entry_id == \$plugin then

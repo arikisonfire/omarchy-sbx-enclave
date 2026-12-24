@@ -1,7 +1,7 @@
 .pragma library
 
 // The sbx guide: the words you meet, then the commands grouped by what you
-// want to do. Checked against sbx 0.45, 0.47 and 0.54.
+// want to do. Checked against sbx 0.45 to 0.57.
 
 var CONCEPTS = [
   { term: "Sandbox", text: "A small virtual machine (microVM) for one agent: its own Linux, its own Docker, its own network. It sees only the folders you hand it." },
@@ -63,12 +63,12 @@ var SECTIONS = [
       text: "For results that do not live in a mounted folder." },
     { title: "Add a folder to a running sandbox", cmd: "sbx mount my-project ~/data:/data:ro",
       text: "Kept across restarts. Undo with sbx umount my-project ~/data:/data." },
-    { title: "Publish a port", cmd: "sbx ports my-project --publish 8080:3000",
-      text: "Sandbox port 3000 becomes http://localhost:8080. The server inside must listen on 0.0.0.0." },
-    { title: "Let the system pick the port", cmd: "sbx ports my-project --publish 3000",
-      text: "sbx ls then shows which host port it got." },
-    { title: "Stop forwarding a port", cmd: "sbx ports my-project --unpublish 8080:3000",
-      text: "" },
+    { title: "Publish a port", cmd: "sbx port publish my-project 8080:3000",
+      text: "Sandbox port 3000 becomes http://localhost:8080. The server inside must listen on 0.0.0.0. Before sbx 0.57: sbx ports my-project --publish 8080:3000." },
+    { title: "Let the system pick the port", cmd: "sbx port publish my-project 3000",
+      text: "sbx port ls my-project then shows which host port it got." },
+    { title: "Stop forwarding a port", cmd: "sbx port unpublish my-project 8080:3000",
+      text: "A port is forwarded only while the sandbox runs." },
     { title: "Reach your machine from inside", cmd: "curl http://host.docker.internal:3000",
       text: "Inside a sandbox, host.docker.internal is your machine. The policy must allow it." }
   ]},
@@ -102,7 +102,7 @@ var SECTIONS = [
     { title: "List stored secrets", cmd: "sbx secret ls",
       text: "Names and scopes; never the values." },
     { title: "Remove a secret", cmd: "sbx secret rm github",
-      text: "Running sandboxes lose it right away." }
+      text: "Removes the one stored for every sandbox. With --sandbox NAME: the one stored for that sandbox only. Running sandboxes lose it right away." }
   ]},
   { id: "extend", title: "Templates, MCP and kits", items: [
     { title: "Save a sandbox as a template", cmd: "sbx template save my-project my-template:v1",

@@ -32,7 +32,7 @@ Item {
   readonly property var ports: sandbox.ports instanceof Array ? sandbox.ports : []
   readonly property string name: String(sandbox.name || "")
   readonly property bool locked: panel.isProtected(name)
-  readonly property bool removeArmed: panel.armedKey === "rm:" + name
+  readonly property bool removeArmed: panel.armedKey === panel.removeKey(sandbox)
   readonly property bool unlockArmed: panel.armedKey === "unprotect:" + name
   readonly property bool editing: portInput.activeFocus
   property bool portEdit: false
@@ -206,7 +206,7 @@ Item {
           model: root.ports.slice(0, 2)
           Chip {
             required property var modelData
-            text: typeof modelData === "string" ? modelData : JSON.stringify(modelData)
+            text: Sbx.oneLine(modelData, 60)
             caps: false
             foreground: root.fg
             fontFamily: root.panel.ff
@@ -341,20 +341,20 @@ Item {
         foreground: root.fg
         fontFamily: root.panel.ff
         label: "Agent"
-        value: root.agentInfo.label + (root.detail && root.detail.auth_mode ? "  ·  " + root.detail.auth_mode : "")
+        value: root.agentInfo.label + (root.detail && root.detail.auth_mode ? "  ·  " + Sbx.oneLine(root.detail.auth_mode, 80) : "")
       }
       DetailRow {
         foreground: root.fg
         fontFamily: root.panel.ff
         label: "Image"
-        value: root.detail && root.detail.image ? root.detail.image : "…"
+        value: root.detail && root.detail.image ? Sbx.oneLine(root.detail.image) : "…"
       }
       DetailRow {
         foreground: root.fg
         fontFamily: root.panel.ff
         label: "Network"
-        value: root.detail && root.detail.network_policy
-          ? (root.detail.network_policy.scope === "global" ? "Global policy" : String(root.detail.network_policy.scope)) + (root.detail.proxy ? "  ·  proxy " + root.detail.proxy : "")
+        value: root.detail && root.detail.network_policy && root.detail.network_policy.scope
+          ? (root.detail.network_policy.scope === "global" ? "Global policy" : Sbx.oneLine(root.detail.network_policy.scope, 80)) + (root.detail.proxy ? "  ·  proxy " + Sbx.oneLine(root.detail.proxy, 80) : "")
           : "…"
       }
       DetailRow {
@@ -362,14 +362,14 @@ Item {
         fontFamily: root.panel.ff
         label: "Secrets"
         value: root.detail && root.detail.secrets instanceof Array
-          ? (root.detail.secrets.length ? root.detail.secrets.map(function(s) { return s.name }).join("  ·  ") : "none")
+          ? (root.detail.secrets.length ? Sbx.joined(root.detail.secrets.slice(0, 40).map(function(s) { return s && s.name }), "  ·  ") : "none")
           : "…"
       }
       DetailRow {
         foreground: root.fg
         fontFamily: root.panel.ff
         label: "Ports"
-        value: root.ports.length ? root.ports.join("  ·  ") : "None published"
+        value: root.ports.length ? Sbx.joined(root.ports.slice(0, 40), "  ·  ") : "None published"
       }
       DetailRow {
         foreground: root.fg
@@ -457,9 +457,11 @@ Item {
       }
 
       Row {
+        id: portForm
         visible: root.portEdit
         width: parent.width
         spacing: Style.space(6)
+        function published(text) { if (portInput.text === text) { portInput.text = ""; root.portEdit = false } }
 
         TextField {
           id: portInput
@@ -472,7 +474,7 @@ Item {
           font.family: root.panel.ff
           font.pixelSize: Style.font.bodySmall
           verticalPadding: Style.space(5)
-          onAccepted: publishButton.clicked()
+          onAccepted: if (publishButton.enabled) publishButton.clicked()
         }
         Button {
           id: publishButton
@@ -482,8 +484,14 @@ Item {
           fontFamily: root.panel.ff
           fontSize: Style.font.bodySmall
           enabled: portInput.text.trim() !== "" && !root.portBusy
-          // the text stays when the port is refused, so it can be corrected
-          onClicked: if (root.panel.publishPort(root.sandbox, portInput.text)) { portInput.text = ""; root.portEdit = false }
+          // the text stays until the port is published, so it can be
+          // corrected; the card may be gone by then, and a form that is gone
+          // has no function left to call
+          onClicked: {
+            var form = portForm
+            var typed = portInput.text
+            root.panel.publishPort(root.sandbox, typed, function(ok) { if (ok && form.published) form.published(typed) })
+          }
         }
       }
     }

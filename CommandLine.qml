@@ -3,6 +3,7 @@ import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "Sbx.js" as Sbx
 
 // The exact sbx command as a terminal line: accent prompt, the command, a
 // block cursor that blinks while `live`, and a copy button.
@@ -26,7 +27,7 @@ Rectangle {
 
   function copy() {
     if (root.command === "") return
-    Quickshell.execDetached(["wl-copy", "--", root.command])
+    Quickshell.execDetached(Sbx.copyJob(root.command))
     root.copied = true
     copiedTimer.restart()
   }

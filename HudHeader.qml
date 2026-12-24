@@ -63,6 +63,9 @@ Item {
     anchors.right: parent.right
     anchors.verticalCenter: parent.verticalCenter
     anchors.verticalCenterOffset: root.topGap / 2
+    // a long branch name or address must not run over the heading
+    width: Math.min(implicitWidth, Math.max(0, root.width - label.implicitWidth - Style.space(40)))
+    elide: Text.ElideRight
     text: root.trailing.toUpperCase()
     color: root.trailingAlert ? root.urgent : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.62)
     font.family: root.fontFamily

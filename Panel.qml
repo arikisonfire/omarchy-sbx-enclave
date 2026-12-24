@@ -72,9 +72,11 @@ Panel {
   // UsageNotice instead, no sbx command runs and the poll reads only the
   // daemon's health. allowUsageReports is read from shell.json like
   // protectedSandboxes (see protectedFile below); usage-reports.sh writes it.
+  // Only the file counts for it, not the `settings` the bar hands in: those
+  // are as old as the bar, and a choice taken back must stay taken back.
   readonly property string telemetryDocs: "https://docs.docker.com/sandboxes-cli/faq/#what-telemetry-do-the-cli-and-local-daemon-collect"
   property var fileReports: null        // bool from shell.json, null when unknown
-  readonly property bool reportsAllowed: fileReports !== null ? fileReports : setting("allowUsageReports", false) === true
+  readonly property bool reportsAllowed: fileReports === true
   // The notice's state: "ask", "restart", "check" or "" (no notice), never
   // in demo mode.
   readonly property string reportsAsk: demoMode || !svc.resolved || !svc.installed || !svc.reportsSettled ? "" : svc.reportsState
@@ -136,11 +138,13 @@ Panel {
     }
   }
 
-  // The tab that was waiting for the choice reads its data once sbx may run
-  // (later, not inside the poll's onExited that changed it).
+  // The tab that was waiting for the choice, the daemon or a sign-in reads
+  // its data once it can (later, not inside the poll's onExited).
   Connections {
     target: sbxService
     function onCliAllowedChanged() { if (sbxService.cliAllowed) Qt.callLater(root.loadForTab) }
+    function onDaemonChanged() { if (sbxService.daemon === "running") Qt.callLater(root.loadForTab) }
+    function onSignedOutChanged() { if (!sbxService.signedOut) Qt.callLater(root.loadForTab) }
   }
 
   // ------------------------------------------------------------------ view state
@@ -193,11 +197,8 @@ Panel {
     return parts.join(" · ")
   }
 
-  function hasSecret(service) {
-    var list = svc.secrets || []
-    for (var i = 0; i < list.length; i++) if (list[i].name === service) return true
-    return false
-  }
+  // Whether a sandbox of this name gets a stored key for the service.
+  function hasSecret(service, sandboxName) { return Sbx.hasSecret(svc.secrets, service, sandboxName, svc.sandboxes) }
 
   // ------------------------------------------------------------------ flash line
   property string flashText: ""
@@ -212,7 +213,7 @@ Panel {
   // ------------------------------------------------------------------ actions
   function cmdLine(argv) { return Sbx.commandLine(argv, svc.sbxName) }
 
-  // Sandboxes named in the `protectedSandboxes` setting (comma separated) get
+  // Sandboxes named in the `protectedSandboxes` setting (Sbx.nameList) get
   // no Stop or Remove, are never pruned, and block stopping or restarting the
   // daemon.
   //
@@ -222,9 +223,11 @@ Panel {
   // (those reach a running widget only as patches). The card then shows a
   // stale lock, and unlocking writes nothing new, so it stays. Protection
   // decides what Stop, Remove and Prune may touch, so it follows the file.
-  // `setting()` is the fallback while the file has no entry for the widget.
+  // A file that cannot be read, or that someone saved with a mistake in it,
+  // changes nothing: what it said last counts. `setting()` is the fallback
+  // for the names while the file has no entry for the widget.
   readonly property string pluginId: "io.github.arikisonfire.sbx-enclave"
-  property var fileProtected: null      // string from shell.json, null when unknown
+  property var fileProtected: null      // names from shell.json, null when unknown
 
   FileView {
     id: protectedFile
@@ -232,31 +235,23 @@ Panel {
     watchChanges: true
     printErrors: false
     onLoaded: {
-      root.fileProtected = Sbx.protectedSetting(text(), root.pluginId, "io.github.arikisonfire.bar-folder")
-      root.fileReports = Sbx.reportsSetting(text(), root.pluginId, "io.github.arikisonfire.bar-folder")
+      var config = text()
+      if (!Sbx.configReadable(config)) return
+      root.fileProtected = Sbx.protectedSetting(config, root.pluginId, "io.github.arikisonfire.bar-folder")
+      root.fileReports = Sbx.reportsSetting(config, root.pluginId, "io.github.arikisonfire.bar-folder")
     }
-    onLoadFailed: { root.fileProtected = null; root.fileReports = null }
     onFileChanged: reload()
   }
 
-  // Demo mode protects two made-up sandboxes, so the lock and Prune's
-  // "Protected, so they stay" can be seen without touching shell.json.
-  readonly property var demoProtected: ["codex-api", "gemini-docs"]
+  // Demo mode protects one made-up sandbox, so that the lock can be seen
+  // without touching shell.json.
+  readonly property var demoProtected: ["codex-api"]
 
-  function protectedNames() {
-    if (demoMode) return demoProtected
-    var value = fileProtected !== null ? fileProtected : setting("protectedSandboxes", "")
-    return String(value).split(",").map(function(n) { return n.trim() }).filter(function(n) { return n !== "" })
-  }
+  readonly property var protectedNames: demoMode ? demoProtected
+    : fileProtected !== null ? fileProtected : Sbx.nameList(setting("protectedSandboxes", ""))
 
   function isProtected(name) {
-    return name !== "" && protectedNames().indexOf(String(name)) >= 0
-  }
-
-  function protectedRunning() {
-    for (var i = 0; i < svc.sandboxes.length; i++)
-      if (svc.sandboxes[i].status === "running" && isProtected(svc.sandboxes[i].name)) return svc.sandboxes[i].name
-    return ""
+    return name !== "" && protectedNames.indexOf(String(name)) >= 0
   }
 
   // The lock on a card: protect.sh changes the setting in shell.json with
@@ -286,28 +281,48 @@ Panel {
   }
 
   // Two clicks for anything destructive: the first arms the key for a few
-  // seconds and says what would happen, the second one runs.
+  // seconds and says what would happen, the second one runs. A double click
+  // is one decision: its second click comes before anyone has read the
+  // question, so it does not count. The key holds what the question is
+  // about: when that changed meanwhile, the second click asks anew.
   property string armedKey: ""
+  property double armedAt: 0
+  readonly property int confirmDelay: 500
   Timer { id: armTimer; interval: 5000; onTriggered: root.armedKey = "" }
   function confirmed(key, question) {
-    if (armedKey === key) { armedKey = ""; armTimer.stop(); return true }
+    if (armedKey === key) {
+      if (Date.now() - armedAt < confirmDelay) return false
+      disarm()
+      return true
+    }
     armedKey = key
+    armedAt = Date.now()
     armTimer.restart()
     flash(question + "  Click again to confirm.", true)
     return false
   }
+  function disarm() { armedKey = ""; armTimer.stop() }
 
-  // Runs one sbx command in the background and reports the result.
+  // Why a click started nothing.
+  function refused() {
+    if (svc.blockedBy !== "") flash(svc.blockedBy, true)
+    else if (!svc.cliAllowed) flash(reportsQuestion, true)
+    else flash("Still working on the last request …", false)
+  }
+
+  // Runs one sbx command in the background and reports the result. Returns
+  // whether it started.
   // opts: seconds, ok (text on success), fail (text on failure), after(success)
   function run(key, argv, opts) {
     var o = opts || {}
-    if (demoMode) { flash("Demo · would run:  " + cmdLine(argv), false); return }
+    if (demoMode) { flash("Demo · would run:  " + cmdLine(argv), false); return false }
     var started = svc.act(key, argv, o.seconds || 30, function(success, message) {
       if (success) flash((o.ok || "Done") + (message && message.length <= 90 && !o.quiet ? "  ·  " + message : ""), false)
       else flash((o.fail || "Failed") + ": " + message, true)
       if (o.after) o.after(success)
     })
-    if (!started && !svc.demo) flash(svc.cliAllowed ? "Still working on the last request…" : reportsQuestion, !svc.cliAllowed)
+    if (!started) refused()
+    return started
   }
 
   // Terminal windows: "tile" opens a tiled TUI window, "float" a floating one
@@ -317,7 +332,7 @@ Panel {
   // undecided, because the terminal would run sbx with them on.
   function terminal(args, mode, agentId) {
     if (demoMode) { flash("Demo · would open a terminal:  " + cmdLine(args), false); return false }
-    if (!svc.cliAllowed) { flash(reportsQuestion, true); return false }
+    if (svc.blockedBy !== "" || !svc.cliAllowed) { refused(); return false }
     if (mode === "float") shellFloat(cmdLine(args))
     else {
       var appId = Sbx.terminalAppId(agentId)
@@ -338,9 +353,14 @@ Panel {
     Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", script])
   }
 
+  function removeKey(sandbox) {
+    return ["rm", sandbox.name, sandbox.id, Sbx.statusKind(sandbox.status)].join(":")
+  }
+
   function sandboxAction(kind, sandbox) {
     var name = String(sandbox.name || "")
     var path = (sandbox.workspaces || []).length ? Sbx.splitMount(sandbox.workspaces[0]).path : ""
+    if (!Sbx.isSandboxName(name)) { flash("sbxEnclave cannot work with a sandbox of this name. Use sbx in a terminal.", true); return }
     if (kind === "attach" || kind === "shell") {
       // `sbx exec` starts a stopped sandbox first, just like `sbx run`
       if (!terminal(kind === "attach" ? ["run", "--name", name] : ["exec", "-it", name, "bash"], "tile",
@@ -354,22 +374,27 @@ Panel {
       else run("stop:" + name, ["stop", "--", name], { seconds: 60, ok: "Stopped " + name, fail: "Could not stop " + name, quiet: true })
     } else if (kind === "remove") {
       if (isProtected(name)) flash(name + " is protected, so it is not removed from here (setting protectedSandboxes).", true)
-      else if (confirmed("rm:" + name, "Remove " + name + " and everything inside it?"))
+      else if (confirmed(removeKey(sandbox), "Remove " + name + (Sbx.statusKind(sandbox.status) === "stopped" ? "" : ", which is running,")
+                         + " with everything inside it and the secrets stored for it?"))
         run("rm:" + name, ["rm", "--force", "--", name], { seconds: 60, ok: "Removed " + name, fail: "Could not remove " + name, quiet: true })
+      else svc.refresh()       // the second click goes by how it is then
     } else if (kind === "protect") setProtected(name, true)
     else if (kind === "unprotect") {
       if (confirmed("unprotect:" + name, "Unprotect " + name + "? Stop, Remove and Prune work on it again.")) setProtected(name, false)
     } else if (kind === "folder") {
-      if (path.charAt(0) === "/") Quickshell.execDetached(["xdg-open", path])
+      if (demoMode) flash("Demo · would open " + path, false)
+      else if (path.charAt(0) === "/") Quickshell.execDetached(["xdg-open", path])
     } else if (kind === "copy") copyText(name)
   }
 
-  function publishPort(sandbox, spec) {
+  // Returns whether the command started; done(success) runs when it ended.
+  function publishPort(sandbox, spec, done) {
     var name = String(sandbox.name || "")
     var s = String(spec || "").trim()
-    if (!/^([0-9.:\[\]]+:)?[0-9]+(:[0-9]+)?(\/(tcp|tcp4|tcp6|udp|udp4|udp6))?$/.test(s)) { flash("Use a port like 3000 or 8080:3000", true); return false }
-    run("ports:" + name, ["ports", "--publish", s, "--", name], { ok: "Published " + s + " on " + name, fail: "Could not publish " + s, quiet: true })
-    return true
+    var problem = Sbx.portProblem(s)
+    if (problem !== "") { flash(problem, true); return false }
+    return run("ports:" + name, Sbx.portPublishArgs(name, s, svc.clientVersion || svc.serverVersion),
+               { seconds: 60, ok: "Published " + s + " on " + name + ". It is open while the sandbox runs.", fail: "Could not publish " + s, quiet: true, after: done || null })
   }
 
   // Starting, stopping or restarting the daemon takes a few seconds and
@@ -392,11 +417,23 @@ Panel {
       run("daemon", ["daemon", "start", "-d"], { seconds: 90, ok: "Daemon started", fail: "Could not start the daemon", quiet: true })
       return
     }
-    var guarded = protectedRunning()
-    if (guarded !== "" && !demoMode) { flash("Not now: " + guarded + " is protected and running, and this would stop it.", true); return }
-    var running = svc.runningCount
-    var question = (action === "stop" ? "Stop the daemon" : "Restart the daemon") + (running ? " and " + running + " running sandbox" + (running > 1 ? "es" : "") + "?" : "?")
-    if (!confirmed("daemon:" + action, question)) return
+    // Both stop every running sandbox. A daemon that hangs or wants a sign-in
+    // does not say which run: then the last list of the same daemon counts,
+    // and without one, every protected sandbox might.
+    var active = svc.activeNames()
+    var guarded = active === null ? protectedNames : active.filter(isProtected)
+    if (guarded.length > 0 && !demoMode) {
+      flash((active === null ? "Not now: sbxEnclave cannot tell whether " + guarded.join(", ") + " (protected) runs, and this would stop it."
+                             : "Not now: " + guarded.join(", ") + (guarded.length > 1 ? " are" : " is") + " protected and running, and this would stop it.")
+            + " To do it anyway, in a terminal: sbx daemon " + action, true)
+      return
+    }
+    var question = (action === "stop" ? "Stop the daemon" : "Restart the daemon")
+      + (active === null ? " and every running sandbox?" : active.length ? " and " + active.length + " running sandbox" + (active.length > 1 ? "es" : "") + "?" : "?")
+    if (!confirmed("daemon:" + action + ":" + (active === null ? "?" : active.slice().sort().join()), question)) {
+      svc.refresh()       // the second click goes by what runs then
+      return
+    }
     daemonVerb = action
     run("daemon", ["daemon", action], { seconds: action === "stop" ? 60 : 90, ok: action === "stop" ? "Daemon stopped" : "Daemon restarted", fail: "Daemon " + action + " failed", quiet: true })
   }
@@ -411,31 +448,45 @@ Panel {
     var i = argv.indexOf("--name")
     var name = i >= 0 ? String(argv[i + 1]) : "the sandbox"
     // Only a sandbox we can name gets stopped, and never a protected one.
-    var stopAfter = i >= 0 && !isProtected(name)
-    var started = svc.create(name, argv, function(ok, message) {
+    var started = svc.create(name, argv, function(ok, message, stopped) {
       if (!ok) { flash("Could not create " + name + ": " + message, true); return }
-      flash("Created " + name + (message ? ".  " + message : stopAfter ? ". It stays stopped until you start it." : "."), false)
+      flash("Created " + name + (message ? ".  " + message : stopped ? ". It stays stopped until you start it." : ". It runs until sbx stops it on its own."), false)
       setTab("sandboxes")
       sandboxesTab.expandName(name)
-    }, stopAfter)
-    if (!started) flash(svc.cliAllowed ? "Still creating " + svc.createName + " …" : reportsQuestion, !svc.cliAllowed)
+    }, i >= 0 ? function() { return !isProtected(name) } : null)
+    if (started) return
+    if (svc.creating) flash("Still creating " + svc.createName + " …", false)
+    else refused()
   }
 
-
   function answerApproval(approval, option) {
+    var what = Sbx.host(approval.title) + (approval.sandbox ? " for " + approval.sandbox : "")
     run("approval:" + approval.id, ["policy", "approval", "respond", "--option", option, "--", approval.id],
-        { ok: "Answered request for " + (approval.detail || approval.title || approval.id), fail: "Could not answer", quiet: true, after: function() { svc.loadPolicy(true) } })
+        { ok: option === "allow" ? "Allowed " + what : option === "dismiss" ? "Dismissed the request: " + what : "Answered \"" + option + "\": " + what,
+          fail: "Could not answer", quiet: true, after: function() { svc.loadPolicy(true) } })
   }
 
   // host: what you typed (sbx takes a comma separated list of hosts and
-  // patterns), or one plain host from the Activity list.
-  function addRule(decision, host, scope) {
+  // patterns), or one plain host from the Activity list. scope: a sandbox, ""
+  // for every one. Returns whether the command started; done(success) runs
+  // when it ended.
+  function addRule(decision, host, scope, done) {
     var h = String(host || "").trim()
-    if (h === "") return
+    if (h === "") return false
+    // sbx lets a deny win over any allow: the new rule would change nothing
+    var deny = decision !== "deny" && Sbx.isPlainHost(h) ? Sbx.denyRuleFor(svc.rules, h, scope) : null
+    if (deny) {
+      flash("Still blocked: the deny rule " + Sbx.ruleTitle(deny) + " wins over any allow. Remove it under Rules first.", true)
+      return false
+    }
     var argv = ["policy", decision === "deny" ? "deny" : "allow", "network"]
     if (scope) argv.push("--sandbox", scope)
     argv.push("--", h)
-    run("rule:" + decision + ":" + h, argv, { ok: (decision === "deny" ? "Blocked " : "Allowed ") + h, fail: "Could not change the rule", quiet: true, after: function() { svc.loadPolicy(true) } })
+    return run("rule:" + decision + ":" + h, argv, { ok: (decision === "deny" ? "Blocked " : "Allowed ") + h + (scope ? " for " + scope : " for every sandbox"),
+      fail: "Could not change the rule", quiet: true, after: function(success) {
+        svc.loadPolicy(true)
+        if (done) done(success)
+      } })
   }
 
   // Adds a permanent deny rule for the sandbox that raised the approval (not
@@ -444,14 +495,12 @@ Panel {
   // rule leaves the request waiting instead of silently vanishing; only if
   // the daemon actually offered a "dismiss" option for it).
   function blockApproval(approval) {
-    if (!Sbx.isPlainHost(approval.title)) { flash("Not a plain host name: answer this request with sbx policy approval.", true); return }
-    var h = Sbx.ruleHost(approval.title)
     var scope = String(approval.sandbox || "")
-    var argv = ["policy", "deny", "network"]
-    if (scope) argv.push("--sandbox", scope)
-    argv.push("--", h)
+    if (!approval.plain || !Sbx.isSandboxName(scope)) { flash("Answer this request in a terminal: sbx policy approval ls", true); return }
+    var h = Sbx.ruleHost(approval.title)
+    var argv = ["policy", "deny", "network", "--sandbox", scope, "--", h]
     var canDismiss = (approval.options || []).some(function(o) { return o.id === "dismiss" })
-    run("rule:deny:" + h, argv, { ok: "Blocked " + h + (scope ? " for " + scope : ""), fail: "Could not add the rule", quiet: true, after: function(success) {
+    run("rule:deny:" + h, argv, { ok: "Blocked " + h + " for " + scope, fail: "Could not add the rule", quiet: true, after: function(success) {
       svc.loadPolicy(true)
       if (success && canDismiss) answerApproval(approval, "dismiss")
     } })
@@ -468,18 +517,19 @@ Panel {
         { ok: "Rule removed", fail: "Could not remove the rule", quiet: true, after: function() { svc.loadPolicy(true) } })
   }
 
+  // The same service can have a secret for every sandbox and another one for
+  // a single sandbox; the question, the command and the row all go by whose
+  // it is (Sbx.secretRemoveArgs).
   function removeSecret(secret) {
-    var name = String(secret.name || "")
-    if (name === "") { flash("Remove this one in a terminal: sbx secret rm", false); return }
-    if (!confirmed("secret:" + name + ":" + (secret.scope || ""), "Delete the stored " + name + " secret?")) return
-    var argv = ["secret", "rm", "--force"]
-    if (String(secret.scope || "").indexOf("sandbox") === 0) argv.push("--sandbox", String(secret.scope).replace(/^sandbox:?/, ""))
-    argv.push("--", name)
-    var scope = String(secret.scope || "")
-    run("secret:" + name, argv, { ok: "Deleted the " + name + " secret", fail: "Could not delete the secret", quiet: true, after: function(success) {
+    var argv = Sbx.secretRemoveArgs(secret, svc.secrets, svc.sandboxes)
+    if (!argv) { flash("Remove this one in a terminal: sbx secret rm", true); return }
+    var key = Sbx.secretKey(secret)
+    var what = "the " + Sbx.oneLine(secret.name, 60) + " secret stored for " + Sbx.secretOwner(secret, svc.sandboxes)
+    if (!confirmed("secret:" + key, "Delete " + what + "?")) return
+    run("secret:" + key, argv, { ok: "Deleted " + what, fail: "Could not delete the secret", quiet: true, after: function(success) {
       // Don't make the row wait for the separate, slower catalog reload: a
       // successful delete can't be undone, so drop it from the list now.
-      if (success) svc.secrets = svc.secrets.filter(function(s) { return !(String(s.name || "") === name && String(s.scope || "") === scope) })
+      if (success) svc.secrets = svc.secrets.filter(function(s) { return Sbx.secretKey(s) !== key })
       svc.loadCatalog(true)
     } })
   }
@@ -497,36 +547,37 @@ Panel {
   }
 
   function stoppedNow(name) {
-    for (var i = 0; i < svc.sandboxes.length; i++)
-      if (svc.sandboxes[i].name === name) return svc.sandboxes[i].status === "stopped"
-    return false
+    var box = Sbx.findSandbox(svc.sandboxes, name)
+    return box !== null && box.status === "stopped"
   }
 
   // Prune takes two clicks. The first reads the list and the dry run afresh and
   // then asks with exactly the names that would go; clicks while it checks do
-  // nothing. The second removes those names one at a time with `sbx rm --force`
-  // if they are still stopped and not protected. `sbx prune --force` is not
+  // nothing. The second removes those names one at a time with `sbx rm --force`,
+  // each only after another look: `rm --force` also removes a running sandbox,
+  // and removing the ones before took a while. `sbx prune --force` is not
   // used: it cannot spare a protected sandbox, and it removes whatever is
   // stopped when it runs, named in the question or not.
   property double pruneCheckAt: 0
   property var pruneNames: []
   property bool pruning: false
-  property int pruneFinished: 0         // removed or failed so far
+  property int pruneFinished: 0         // removed, failed or left alone so far
   property string pruneCurrent: ""      // the one being removed
+  property var pruneResult: ({ removed: [], failed: [], left: [] })
 
   function prune() {
     if (pruning) { flash("Still removing …", false); return }
     if (pruneCheckAt > 0) return
     if (svc.daemon !== "running" && !demoMode) { flash("The daemon is not running.", true); return }
     if (armedKey === "prune") {
-      armedKey = ""
-      armTimer.stop()
+      if (!confirmed("prune", "")) return
       var names = pruneNames.filter(function(name) { return !isProtected(name) && (demoMode || stoppedNow(name)) })
       if (demoMode) { flash("Demo · would run:  " + names.map(function(name) { return cmdLine(["rm", "--force", "--", name]) }).join(" ; "), false); return }
       if (names.length === 0) { flash("Nothing to remove: no stopped sandbox that is not protected.", false); return }
       pruneNames = names
+      pruneResult = { removed: [], failed: [], left: [] }
       pruning = true
-      removeInTurn(names, [], [])
+      pruneNext()
       return
     }
     pruneCheckAt = Date.now()
@@ -552,40 +603,74 @@ Panel {
       var stays = plan.keep.length ? "  Protected, stays: " + plan.keep.join(", ") + "." : ""
       if (names.length === 0) { root.flash("Nothing to remove: no stopped sandbox that is not protected." + stays, false); return }
       root.pruneNames = names
-      root.confirmed("prune", "Remove " + names.join(", ") + "?" + stays)
+      // the number first: the line may be too short for every name, and Setup
+      // lists them all right above the button
+      root.confirmed("prune", (names.length === 1 ? "Remove " + names[0] + " and the secrets stored for it?"
+                               : "Remove " + names.length + " sandboxes and the secrets stored for them: " + names.join(", ") + "?") + stays)
     }
   }
 
   // One sbx call at a time: parallel CLI calls are what strained gnome-keyring.
-  function removeInTurn(names, removed, failed) {
-    pruneFinished = removed.length + failed.length
-    pruneCurrent = names.length ? names[0] : ""
-    if (names.length === 0) {
+  function pruneNext() {
+    var r = pruneResult
+    pruneFinished = r.removed.length + r.failed.length + r.left.length
+    pruneCurrent = pruneFinished < pruneNames.length ? pruneNames[pruneFinished] : ""
+    if (pruneCurrent === "") {
       pruning = false
       svc.loadPrune(true)
       svc.loadCatalog(true)
-      if (failed.length) flash("Removed " + (removed.length ? removed.join(", ") : "nothing") + "  ·  failed: " + failed.join(", "), true)
-      else flash("Removed " + removed.join(", "), false)
+      flash("Removed " + (r.removed.length ? r.removed.join(", ") : "nothing")
+            + (r.failed.length ? "  ·  failed: " + r.failed.join(", ") : "")
+            + (r.left.length ? "  ·  left alone, no longer stopped or now protected: " + r.left.join(", ") : ""), r.failed.length > 0)
       return
     }
-    var name = names[0]
-    var started = svc.act("rm:" + name, ["rm", "--force", "--", name], 60, function(ok) {
-      removeInTurn(names.slice(1), ok ? removed.concat([name]) : removed, ok ? failed : failed.concat([name]))
-    })
-    if (!started) removeInTurn(names.slice(1), removed, failed.concat([name]))
+    if (isProtected(pruneCurrent)) { pruned("left"); return }
+    pruneLook.since = Date.now()
+    svc.refresh()
+    pruneLook.restart()
+  }
+
+  function pruned(how) {
+    pruneResult[how].push(pruneCurrent)
+    pruneNext()
+  }
+
+  // Goes on once there is a list that was read after pruneNext() asked.
+  Timer {
+    id: pruneLook
+    property double since: 0
+    interval: 100
+    repeat: true
+    onTriggered: {
+      var name = root.pruneCurrent
+      if (root.svc.listAt < since || root.svc.signedOut) {
+        if (Date.now() - since < 20000) return
+        stop()
+        root.pruning = false
+        root.flash("Stopped before " + name + ": the daemon does not say whether it is still stopped." + (root.pruneResult.removed.length ? "  Removed: " + root.pruneResult.removed.join(", ") : ""), true)
+        return
+      }
+      stop()
+      if (root.isProtected(name) || !root.stoppedNow(name)) { root.pruned("left"); return }
+      if (!root.svc.act("rm:" + name, ["rm", "--force", "--", name], 60, function(ok) { root.pruned(ok ? "removed" : "failed") })) root.pruned("failed")
+    }
   }
 
   function openLog() {
+    if (demoMode) { flash("Demo · would open the daemon's log in a terminal", false); return }
     if (svc.daemonLog === "") { flash("The daemon reports no log file.", true); return }
     shellFloat("less +G " + Sbx.shellWord(svc.daemonLog))
   }
 
   function copyText(text) {
-    Quickshell.execDetached(["wl-copy", "--", String(text)])
+    Quickshell.execDetached(Sbx.copyJob(text))
     flash("Copied  " + text, false)
   }
 
   // ------------------------------------------------------------------ bar mark
+  // How many requests wait, "850+" when there were more than one poll reads.
+  readonly property string waiting: svc.approvalsTotal + (svc.approvalsCut ? "+" : "")
+
   readonly property string tooltip: {
     if (!svc.installed) return appName + " · sbx is not installed"
     if (daemonJob) return appName + " · " + daemonBusy.toLowerCase() + " …"
@@ -597,7 +682,7 @@ Panel {
     if (svc.signedOut && !demoMode) return appName + " · not signed in to Docker"
     var parts = [appName + (demoMode ? " (demo)" : "")]
     parts.push(svc.runningCount + " of " + svc.sandboxes.length + " sandboxes running")
-    if (svc.approvals.length) parts.push(svc.approvals.length + " network request" + (svc.approvals.length > 1 ? "s" : "") + " waiting")
+    if (svc.approvalsTotal) parts.push(waiting + " network request" + (svc.approvalsTotal > 1 ? "s" : "") + " waiting")
     if (svc.hungNames.length) parts.push("not responding: " + svc.hungNames.join(", "))
     return parts.join(" · ")
   }
@@ -613,7 +698,7 @@ Panel {
     tooltipText: root.tooltip
     onPressed: function(b) {
       if (b === Qt.MiddleButton) { root.svc.refresh(); return }
-      if (b === Qt.RightButton) { root.setTab(root.svc.approvals.length ? "network" : "launch"); root.open(); return }
+      if (b === Qt.RightButton) { root.setTab(root.svc.approvalsTotal ? "network" : "launch"); root.open(); return }
       root.toggle()
     }
 
@@ -658,6 +743,11 @@ Panel {
           return
         }
         if (keys.editing) return
+        // Super+S and the like belong to the desktop
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+        // A key held down moves the cursor on; it does not open one terminal
+        // after the other.
+        if (event.isAutoRepeat && [Qt.Key_Down, Qt.Key_Up, Qt.Key_J, Qt.Key_K].indexOf(event.key) < 0) { event.accepted = true; return }
         var n = "12345".indexOf(event.text)
         if (n >= 0 && event.text !== "") { root.setTab(root.tabOrder[n]); event.accepted = true; return }
         if (root.askReports) return
@@ -736,7 +826,7 @@ Panel {
               : root.reportsAsk === "ask" ? "USAGE REPORTS: YOUR CHOICE"
               : root.reportsAsk === "restart" ? "USAGE REPORTS: RESTART PENDING"
               : root.svc.signedOut ? "NOT SIGNED IN TO DOCKER"
-              : root.svc.runningCount + " RUNNING · " + root.svc.sandboxes.length + " TOTAL" + (root.svc.approvals.length ? " · " + root.svc.approvals.length + " WAITING" : "")
+              : root.svc.runningCount + " RUNNING · " + root.svc.sandboxes.length + " TOTAL" + (root.svc.approvalsTotal ? " · " + root.waiting + " WAITING" : "")
             color: root.daemonJob && root.svc.installed ? root.accent
               : root.svc.status === "alert" || root.svc.status === "missing" || root.svc.signedOut ? root.urgent : root.dim
             font.family: root.ff
@@ -758,7 +848,7 @@ Panel {
           tabs: [
             { value: "sandboxes", label: "Sandboxes" },
             { value: "launch", label: "Launch" },
-            { value: "network", label: "Network", badge: root.svc.approvals.length || "", alert: true },
+            { value: "network", label: "Network", badge: root.svc.approvalsTotal ? root.waiting : "", alert: true },
             { value: "setup", label: "Setup" },
             { value: "guide", label: "Guide" }
           ]
@@ -884,7 +974,7 @@ Panel {
     // open the popup on Sandboxes with one card unfolded
     function expand(name: string): void {
       root.setTab("sandboxes")
-      if (Sbx.nameProblem(name) === "") sandboxesTab.expandName(name)
+      if (Sbx.isSandboxName(name)) sandboxesTab.expandName(name)
       root.open()
     }
 
