@@ -61,10 +61,12 @@ click away:
   folders.
 - **More actions:** publish a port (it is open while the sandbox runs), open the
   workspace folder, copy the name, and remove (two clicks). Removing a sandbox also
-  deletes the secrets stored for it alone, as `sbx rm` does.
+  deletes the secrets stored for it alone, as `sbx rm` does. A stopped sandbox that
+  has started by the time of the second click stays.
 - **Protect a sandbox** with the lock on its card: it can no longer be stopped,
   removed or pruned from sbxEnclave, and the daemon is not stopped or restarted
-  while it runs. Unprotecting takes two clicks.
+  while it runs, or while the daemon does not say whether it runs. Unprotecting
+  takes two clicks.
 - Starting, stopping and removing show their progress on the card.
 
 ### Launch
@@ -136,7 +138,8 @@ whether the daemon runs.
 
 - Omarchy with the Quickshell-based shell (Omarchy Quattro)
 - Docker Sandboxes (`sbx`) installed on the host and signed in, see below. Docker
-  Desktop and Docker Engine are not needed. Tested with `sbx` 0.57.0.
+  Desktop and Docker Engine are not needed. Tested with `sbx` 0.57.0. *Remove* and
+  *Prune* need 0.55 or newer, whose daemon refuses to remove a sandbox that runs.
 
 Everything else it uses ships with Omarchy: `bash`, `curl`, `jq`, `timeout`,
 `setpriv`, `stat`, `flock`, `wl-copy`, `xdg-open`, `less`, and for the folder
@@ -224,7 +227,9 @@ of those actions.
 Everything that cannot be undone, such as Remove, Prune, removing a rule or a
 secret, or stopping the daemon, takes a second click within five seconds. A double
 click does not count as two, and when the sandboxes the question is about have
-changed meanwhile, the second click asks again.
+changed meanwhile, the second click asks again. Before it asks about stopping or
+restarting the daemon, and again after the second click, sbxEnclave reads which
+sandboxes run.
 
 ## Configuration
 
@@ -352,6 +357,12 @@ files of its own; its settings leave with its entry in the bar.
   (`/daemon/health`, `/sandbox`, `/user-prompts`). This API is not documented by
   Docker, so a future `sbx` release may change it; sbxEnclave then shows the error
   instead of guessing.
+- *Remove* and *Prune* use that socket too. They send the request `sbx rm` sends,
+  `DELETE /sandbox/<name>`, with the ID of the sandbox you were asked about and
+  without `force`. The daemon checks both as it removes: a sandbox that runs by
+  then stays, and so does another one that has the name by now. `sbx rm` itself
+  works outside a terminal only with `--force`, which skips that check, so only a
+  sandbox the question called running is removed with `force`.
 - Whether the usage reports are off comes from `sbx`'s settings file
   (`~/.config/sandboxes/sandboxes/settings.json`), read without running `sbx`.
   Only `"telemetry.disabled": true` counts, the form `sbx settings set` writes and
@@ -368,13 +379,23 @@ files of its own; its settings leave with its entry in the bar.
   `DOCKER_SANDBOXES_API` set, `sbx` uses another daemon, which reads its own
   settings, so sbxEnclave cannot tell whether it reports and asks you instead.
 - Everything else goes through the `sbx` command line: `inspect`, `policy`, `secret`,
-  `template`, `mcp`, `prune --dry-run`, `diagnose`, and the actions you click.
+  `template`, `mcp`, `prune --dry-run`, `diagnose`, and the other actions you click.
+- Two of these can do more than you clicked for, so sbxEnclave asks `sbx` right
+  before, and without a clear answer they do not run. Removing a network rule needs
+  `--force` outside a terminal, which also lets `sbx` restart a daemon that is not of
+  its own build, as after an update, and stop every running sandbox: `sbx version`
+  has to say that both are the same build. And `sbx secret rm --registry` removes the
+  registry sign-in of `sbx` itself or the one every sandbox uses, whichever there is:
+  `sbx secret ls` has to say that it is not the latter.
 - Agent terminals open with the window class `org.omarchy.sbx.<agent>`, for
   example `org.omarchy.sbx.claude`, so window rules and window switchers can tell
   agents apart. Shells keep `org.omarchy.sbx`.
 - *Prune* in sbxEnclave reads the dry run and the sandbox list afresh, asks with
-  the exact names, and then removes them one by one with `sbx rm`. Before each one it
-  looks again: a sandbox that was started or protected meanwhile stays.
+  the exact names, and then removes them one by one. A sandbox that was started,
+  replaced or protected meanwhile stays.
+- `sbx daemon stop` and `restart` have no condition the daemon could check. So a
+  sandbox that starts in the moment between sbxEnclave's last look and the command
+  is stopped with the others.
 - Demo mode (`demo on`) fills every tab with made-up sandboxes under `/home/demo`
   and runs nothing.
 

@@ -52,9 +52,10 @@ Panel {
   // folder, a port and an MCP server no longer fit the popup's 740 px.
   readonly property string demoHome: "/home/demo"
   property bool demoMode: false
-  onDemoModeChanged: if (demoMode) {
-    spec = Object.assign(defaultSpec(), { path: demoHome + "/Work/webshop-v2" })
-  } else spec = defaultSpec()
+  onDemoModeChanged: {
+    disarm()                  // a question about one is none about the other
+    spec = demoMode ? Object.assign(defaultSpec(), { path: demoHome + "/Work/webshop-v2" }) : defaultSpec()
+  }
 
   SbxService {
     id: sbxService
@@ -373,10 +374,11 @@ Panel {
       if (isProtected(name)) flash(name + " is protected, so it is not stopped from here (setting protectedSandboxes).", true)
       else run("stop:" + name, ["stop", "--", name], { seconds: 60, ok: "Stopped " + name, fail: "Could not stop " + name, quiet: true })
     } else if (kind === "remove") {
+      var stopped = Sbx.statusKind(sandbox.status) === "stopped"
       if (isProtected(name)) flash(name + " is protected, so it is not removed from here (setting protectedSandboxes).", true)
-      else if (confirmed(removeKey(sandbox), "Remove " + name + (Sbx.statusKind(sandbox.status) === "stopped" ? "" : ", which is running,")
-                         + " with everything inside it and the secrets stored for it?"))
-        run("rm:" + name, ["rm", "--force", "--", name], { seconds: 60, ok: "Removed " + name, fail: "Could not remove " + name, quiet: true })
+      else if (svc.removeProblem !== "" && !demoMode) flash(svc.removeProblem + ". In a terminal: sbx rm " + name, true)
+      else if (confirmed(removeKey(sandbox), "Remove " + name + (stopped ? "" : ", which is " + Sbx.oneLine(sandbox.status, 40).toLowerCase() + ",")
+                         + " with everything inside it and the secrets stored for it?")) removeNow(sandbox, !stopped)
       else svc.refresh()       // the second click goes by how it is then
     } else if (kind === "protect") setProtected(name, true)
     else if (kind === "unprotect") {
@@ -385,6 +387,20 @@ Panel {
       if (demoMode) flash("Demo · would open " + path, false)
       else if (path.charAt(0) === "/") Quickshell.execDetached(["xdg-open", path])
     } else if (kind === "copy") copyText(name)
+  }
+
+  // running: the question said that it is not stopped. Asked about a stopped
+  // one, the daemon refuses when it runs by then (SbxService.remove).
+  function removeNow(sandbox, running) {
+    var name = sandbox.name
+    if (demoMode) { flash("Demo · would remove " + name, false); return }
+    var started = svc.remove(name, sandbox.id, running, function(how, why) {
+      flash(how === "removed" ? "Removed " + name
+        : how === "gone" ? name + " was already gone."
+        : how === "kept" ? name + " stays: " + why + "."
+        : "Could not remove " + name + ": " + why, how !== "removed" && how !== "gone")
+    })
+    if (!started) refused()
   }
 
   // Returns whether the command started; done(success) runs when it ended.
@@ -410,6 +426,16 @@ Panel {
     : daemonSeconds + " s" + (daemonJob.last ? "  ·  " + daemonJob.last : "")
   ElapsedSeconds { id: daemonTimer; active: root.daemonJob !== null; since: root.daemonJob ? root.daemonJob.since : 0 }
 
+  // Stop and Restart end every sandbox that runs, and sbx has no condition for
+  // them. So neither click goes by the list that is there: each one has it
+  // read anew first (svc.look) and only then decides. The first asks with what
+  // that list says. The second runs the command when nothing else would stop
+  // than the question named, and asks again otherwise. While a protected
+  // sandbox runs, or the daemon does not say whether one does, nothing is
+  // stopped from here.
+  property bool daemonLooking: false
+  property var daemonNamed: null        // the sandboxes the question named, null when it said "every"
+
   function daemonAction(action) {
     if (daemonJob) { flash(daemonBusy + " …", false); return }
     if (action === "start") {
@@ -417,24 +443,43 @@ Panel {
       run("daemon", ["daemon", "start", "-d"], { seconds: 90, ok: "Daemon started", fail: "Could not start the daemon", quiet: true })
       return
     }
-    // Both stop every running sandbox. A daemon that hangs or wants a sign-in
-    // does not say which run: then the last list of the same daemon counts,
-    // and without one, every protected sandbox might.
-    var active = svc.activeNames()
-    var guarded = active === null ? protectedNames : active.filter(isProtected)
-    if (guarded.length > 0 && !demoMode) {
-      flash((active === null ? "Not now: sbxEnclave cannot tell whether " + guarded.join(", ") + " (protected) runs, and this would stop it."
-                             : "Not now: " + guarded.join(", ") + (guarded.length > 1 ? " are" : " is") + " protected and running, and this would stop it.")
-            + " To do it anyway, in a terminal: sbx daemon " + action, true)
-      return
-    }
-    var question = (action === "stop" ? "Stop the daemon" : "Restart the daemon")
-      + (active === null ? " and every running sandbox?" : active.length ? " and " + active.length + " running sandbox" + (active.length > 1 ? "es" : "") + "?" : "?")
-    if (!confirmed("daemon:" + action + ":" + (active === null ? "?" : active.slice().sort().join()), question)) {
-      svc.refresh()       // the second click goes by what runs then
-      return
-    }
+    if (daemonLooking) return
+    if (!demoMode && (svc.blockedBy !== "" || !svc.cliAllowed)) { refused(); return }
+    var key = "daemon:" + action
+    var sure = armedKey === key         // the second click of a question
+    if (sure && !confirmed(key, "")) return
+    var named = sure ? daemonNamed : []
+    var demo = demoMode
+    // nothing left to find out: the question said "every", and none is protected
+    if (sure && named === null && protectedNames.length === 0) { endDaemon(action); return }
+    daemonLooking = true
+    flash("Checking which sandboxes run …", false)
+    flashTimer.stop()         // stays until the answer
+    svc.look(function(active) {
+      daemonLooking = false
+      if (demo !== demoMode) { flash("", false); return }
+      var guarded = demoMode ? [] : active === null ? protectedNames : active.filter(isProtected)
+      if (guarded.length > 0) {
+        flash((active === null ? "Not now: sbxEnclave cannot tell whether " + guarded.join(", ") + " (protected) runs, and this would stop it."
+                               : "Not now: " + guarded.join(", ") + (guarded.length > 1 ? " are" : " is") + " protected and running, and this would stop it.")
+              + " To do it anyway, in a terminal: sbx daemon " + action, true)
+        return
+      }
+      if (sure && (named === null || (active !== null && active.every(function(name) { return named.indexOf(name) >= 0 })))) {
+        endDaemon(action)
+        return
+      }
+      daemonNamed = active
+      disarm()
+      confirmed(key, (action === "stop" ? "Stop the daemon" : "Restart the daemon")
+        + (active === null ? " and every running sandbox?" : active.length ? " and " + active.length + " running sandbox" + (active.length > 1 ? "es" : "") + "?" : "?"))
+    })
+  }
+
+  // Only from daemonAction, which has made sure.
+  function endDaemon(action) {
     daemonVerb = action
+    flash("", false)          // from here on the header and the daemon's row say it
     run("daemon", ["daemon", action], { seconds: action === "stop" ? 60 : 90, ok: action === "stop" ? "Daemon stopped" : "Daemon restarted", fail: "Daemon " + action + " failed", quiet: true })
   }
 
@@ -553,13 +598,15 @@ Panel {
 
   // Prune takes two clicks. The first reads the list and the dry run afresh and
   // then asks with exactly the names that would go; clicks while it checks do
-  // nothing. The second removes those names one at a time with `sbx rm --force`,
-  // each only after another look: `rm --force` also removes a running sandbox,
-  // and removing the ones before took a while. `sbx prune --force` is not
-  // used: it cannot spare a protected sandbox, and it removes whatever is
-  // stopped when it runs, named in the question or not.
+  // nothing. The second removes those sandboxes one at a time, each only if it
+  // is still the one the question named and still stopped: the daemon itself
+  // checks that when it removes (SbxService.remove), because a sandbox can
+  // start at any moment. `sbx prune --force` is not used: it cannot spare a
+  // protected sandbox, and it removes whatever is stopped when it runs, named
+  // in the question or not.
   property double pruneCheckAt: 0
-  property var pruneNames: []
+  property var pruneBoxes: []           // { name, id } of those the question named
+  readonly property var pruneNames: pruneBoxes.map(function(b) { return b.name })
   property bool pruning: false
   property int pruneFinished: 0         // removed, failed or left alone so far
   property string pruneCurrent: ""      // the one being removed
@@ -569,12 +616,10 @@ Panel {
     if (pruning) { flash("Still removing …", false); return }
     if (pruneCheckAt > 0) return
     if (svc.daemon !== "running" && !demoMode) { flash("The daemon is not running.", true); return }
+    if (svc.removeProblem !== "" && !demoMode) { flash(svc.removeProblem + ". In a terminal: sbx prune", true); return }
     if (armedKey === "prune") {
       if (!confirmed("prune", "")) return
-      var names = pruneNames.filter(function(name) { return !isProtected(name) && (demoMode || stoppedNow(name)) })
-      if (demoMode) { flash("Demo · would run:  " + names.map(function(name) { return cmdLine(["rm", "--force", "--", name]) }).join(" ; "), false); return }
-      if (names.length === 0) { flash("Nothing to remove: no stopped sandbox that is not protected.", false); return }
-      pruneNames = names
+      if (demoMode) { flash("Demo · would remove " + pruneNames.join(", "), false); return }
       pruneResult = { removed: [], failed: [], left: [] }
       pruning = true
       pruneNext()
@@ -602,7 +647,7 @@ Panel {
       var names = plan.remove.filter(function(name) { return root.demoMode || root.stoppedNow(name) })
       var stays = plan.keep.length ? "  Protected, stays: " + plan.keep.join(", ") + "." : ""
       if (names.length === 0) { root.flash("Nothing to remove: no stopped sandbox that is not protected." + stays, false); return }
-      root.pruneNames = names
+      root.pruneBoxes = names.map(function(name) { return { name: name, id: root.demoMode ? "" : Sbx.findSandbox(root.svc.sandboxes, name).id } })
       // the number first: the line may be too short for every name, and Setup
       // lists them all right above the button
       root.confirmed("prune", (names.length === 1 ? "Remove " + names[0] + " and the secrets stored for it?"
@@ -610,50 +655,37 @@ Panel {
     }
   }
 
-  // One sbx call at a time: parallel CLI calls are what strained gnome-keyring.
+  // One at a time: the daemon opens the keyring for the secrets of each, and
+  // many at once are what strained gnome-keyring.
   function pruneNext() {
     var r = pruneResult
     pruneFinished = r.removed.length + r.failed.length + r.left.length
-    pruneCurrent = pruneFinished < pruneNames.length ? pruneNames[pruneFinished] : ""
-    if (pruneCurrent === "") {
-      pruning = false
-      svc.loadPrune(true)
-      svc.loadCatalog(true)
-      flash("Removed " + (r.removed.length ? r.removed.join(", ") : "nothing")
-            + (r.failed.length ? "  ·  failed: " + r.failed.join(", ") : "")
-            + (r.left.length ? "  ·  left alone, no longer stopped or now protected: " + r.left.join(", ") : ""), r.failed.length > 0)
-      return
-    }
-    if (isProtected(pruneCurrent)) { pruned("left"); return }
-    pruneLook.since = Date.now()
-    svc.refresh()
-    pruneLook.restart()
+    pruneCurrent = pruneFinished < pruneBoxes.length ? pruneBoxes[pruneFinished].name : ""
+    if (pruneCurrent === "") { pruneEnd(""); return }
+    if (isProtected(pruneCurrent)) { pruned("left", "protected"); return }
+    var started = svc.remove(pruneCurrent, pruneBoxes[pruneFinished].id, false, function(how, why) {
+      // no answer: the ones after it would wait for nothing
+      if (how === "lost") pruneEnd("Stopped at " + pruneCurrent + ": " + why + ".  ")
+      else if (how === "kept") pruned("left", why)
+      else if (how === "failed") pruned("failed", why)
+      else pruned("removed", "")
+    })
+    if (!started) pruned("failed", "")
   }
 
-  function pruned(how) {
-    pruneResult[how].push(pruneCurrent)
+  function pruned(how, why) {
+    pruneResult[how].push(pruneCurrent + (why ? " (" + why + ")" : ""))
     pruneNext()
   }
 
-  // Goes on once there is a list that was read after pruneNext() asked.
-  Timer {
-    id: pruneLook
-    property double since: 0
-    interval: 100
-    repeat: true
-    onTriggered: {
-      var name = root.pruneCurrent
-      if (root.svc.listAt < since || root.svc.signedOut) {
-        if (Date.now() - since < 20000) return
-        stop()
-        root.pruning = false
-        root.flash("Stopped before " + name + ": the daemon does not say whether it is still stopped." + (root.pruneResult.removed.length ? "  Removed: " + root.pruneResult.removed.join(", ") : ""), true)
-        return
-      }
-      stop()
-      if (root.isProtected(name) || !root.stoppedNow(name)) { root.pruned("left"); return }
-      if (!root.svc.act("rm:" + name, ["rm", "--force", "--", name], 60, function(ok) { root.pruned(ok ? "removed" : "failed") })) root.pruned("failed")
-    }
+  function pruneEnd(problem) {
+    var r = pruneResult
+    pruning = false
+    svc.loadPrune(true)
+    svc.loadCatalog(true)
+    flash(problem + "Removed " + (r.removed.length ? r.removed.join(", ") : "nothing")
+          + (r.failed.length ? "  ·  failed: " + r.failed.join(", ") : "")
+          + (r.left.length ? "  ·  left alone: " + r.left.join(", ") : ""), problem !== "" || r.failed.length > 0)
   }
 
   function openLog() {
@@ -893,13 +925,14 @@ Panel {
       }
 
       // Messages get a fixed two-line slot: one that comes or goes never moves
-      // the tab below, so a button stays under the pointer.
+      // the tab below, so a button stays under the pointer. Each line takes
+      // whole pixels: with one too few, Text leaves the second line out.
       Text {
         id: flashLine
         anchors.top: rule.bottom
         anchors.topMargin: Style.space(8)
         width: parent.width
-        height: Math.ceil(flashMetrics.lineSpacing * 2)
+        height: Math.ceil(flashMetrics.lineSpacing) * 2
         textFormat: Text.PlainText
         wrapMode: Text.WrapAnywhere
         maximumLineCount: 2

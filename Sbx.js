@@ -352,6 +352,60 @@ function batchReplies(out, err, exitCode, count) {
   return list
 }
 
+// What became of the request to remove a sandbox (SbxService.remove): `out`
+// is the daemon's reply and, on a line of its own, the HTTP status; exitCode
+// is curl's, 0 for a whole reply.
+//   removed  it is gone, and the secrets stored for it alone with it
+//   gone     there was no sandbox of that name any more
+//   kept     the daemon refused: it runs or is in use, something else holds
+//            it, or the name belongs to another sandbox by now
+//   failed   the daemon says why it could not
+//   lost     no whole answer: it may be gone or not, the next list shows it
+// Only an answer that says so counts as removed or gone; a 404 that does not
+// name the sandbox comes from a daemon that has no such request.
+function removeReply(out, exitCode) {
+  var text = String(out || "")
+  var m = exitCode === 0 ? /\n([1-5]\d\d)\n?$/.exec(text) : null
+  if (!m) return { how: "lost", why: exitCode === 28 || exitCode === 124 || exitCode === 137
+    ? "the daemon did not answer in time" : "the daemon did not answer" }
+  var body = null
+  try { body = JSON.parse(text.slice(0, m.index)) } catch (e) { /* no JSON */ }
+  var said = body && typeof body === "object"
+    ? oneLine([body.message, body.error].filter(function(t) { return typeof t === "string" && t !== "" })[0]) : ""
+  if (m[1].charAt(0) === "2") return { how: "removed", why: "" }
+  if (m[1] === "404" && /^sandbox .*not found/i.test(said)) return { how: "gone", why: said }
+  if (m[1] === "409") return { how: "kept", why: said === "" || /running or in use/i.test(said) ? "it runs or is in use" : said }
+  return { how: "failed", why: said || "the daemon answered with HTTP " + m[1] }
+}
+
+// Some sbx commands can do more than they were asked for, and sbx has no option
+// against it. For those: what sbx has to say right before (SbxService.checked),
+// else null.
+//   ask   the sbx command that tells, fixed words only
+//   want  the jq test for its output, read with -s; $name is `name`
+//   why   what to say when the test fails or there is nothing to test
+//
+// --force says yes to every question, also to "Restart now?", which sbx asks
+// when the daemon that runs is not of its own build, as after an update. The
+// restart stops every running sandbox, the protected ones too. Measured with
+// sbx 0.57.0: any difference in version, revision or build does it, a newer
+// daemon as well; `secret rm` does not look at it.
+//
+// `secret rm --registry` alone removes sbx's own sign-in to a registry or the
+// one every sandbox gets, whichever there is. secretRemoveArgs hands it out
+// for sbx's own, by a list that may be minutes old.
+function precheck(argv) {
+  if (argv.indexOf("--force") < 0) return null
+  if (argv[0] !== "secret") return { ask: "version --json", name: "",
+    want: 'length == 1 and (.[0] | (.client.version | type == "string" and . != "") and ([.client, .server] | map([.version, .revision, .build_id]) | .[0] == .[1]))',
+    why: "sbx and its daemon may not be the same build: sbx would then restart the daemon for this and stop every running sandbox. Restart it in Setup first" }
+  var i = argv.indexOf("--registry")
+  if (i < 0 || argv.indexOf("--sandbox") >= 0 || argv.indexOf("--all-sandboxes") >= 0) return null
+  return { ask: "secret ls --json", name: String(argv[i + 1]),
+    want: 'length == 1 and (.[0].secrets | type == "array" and all(.[]; (.type == "registry" and .scope == "global" and .name == $name) | not))',
+    why: "every sandbox may use this sign-in by now. Look at the list again" }
+}
+
 // `sbx template ls --json`: { images: [...] } up to sbx 0.47, a plain list of
 // images in sbx 0.54.
 function templateList(json) {

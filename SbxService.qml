@@ -13,7 +13,8 @@ import "DemoData.js" as DemoData
 // crashed gnome-keyring-daemon 50.0 (the restarted daemon then asks for the
 // login password). curl on sandboxd.sock (GET /daemon/health, /sandbox,
 // /user-prompts) reads the same data without the keyring. CLI calls are left
-// for actions and for data a tab asks for, and those loads are cached. Start
+// for actions and for data a tab asks for, and those loads are cached. One
+// action goes to the socket as well: removing a sandbox (see remove). Start
 // needs no CLI call either: saving a plugin file reloads the widget, and a
 // burst of reloads that each asked the CLI crashed gnome-keyring again.
 //
@@ -218,19 +219,43 @@ Item {
   property bool listDue: true
   property bool pollAgain: false
 
-  // The sandboxes that did not say "stopped" in the last list of the daemon
-  // `daemon` (its daemonId). A daemon that hangs or wants a sign-in lists
-  // nothing, but what it ran keeps running.
-  property var lastActive: ({ daemon: "", names: [] })
-
-  // The names of the sandboxes that stopping the daemon would stop, or null
-  // when that is not known.
+  // The sandboxes in the list that do not say "stopped".
   function activeNames() {
-    if (demo || (daemon === "running" && !signedOut && listAt > 0))
-      return sandboxes.filter(function(s) { return Sbx.statusKind(s.status) !== "stopped" }).map(function(s) { return s.name })
-    if (daemonPresence === "absent") return []
-    return daemonId !== "" && lastActive.daemon === daemonId ? lastActive.names : null
+    return sandboxes.filter(function(s) { return s.status !== "stopped" }).map(function(s) { return s.name })
   }
+
+  // For an action that ends every sandbox that runs (stopping the daemon):
+  // the list may be older than what matters, so it is read anew first.
+  // done(names) gets the sandboxes that do not say "stopped", from a poll that
+  // began after this call; [] when no daemon runs; null when that poll could
+  // not tell (the daemon hangs, wants a sign-in, sends no list) or none ended
+  // in time.
+  property int polls: 0                 // how many have begun
+  property var looks: []                // those that wait: { after, done }
+
+  function look(done) {
+    if (demo) { done(activeNames()); return }
+    looks = looks.concat([{ after: polls, done: done }])
+    lookLimit.restart()
+    refresh()
+  }
+
+  // The poll that ends now has this answer for the looks that waited for it.
+  // One that was asked for while it ran gets the next poll.
+  function answerLooks(names) {
+    var due = looks.filter(function(l) { return l.after < polls })
+    looks = looks.filter(function(l) { return l.after >= polls })
+    if (looks.length > 0) { listDue = true; Qt.callLater(svc.refresh) }
+    due.forEach(function(l) { l.done(names) })
+  }
+
+  function endLooks() {
+    var due = looks
+    looks = []
+    due.forEach(function(l) { l.done(null) })
+  }
+
+  Timer { id: lookLimit; interval: 45000; onTriggered: svc.endLooks() }
 
   // While a sandbox started from here comes up ("Starting" on its card), the
   // list is read on every poll, so the card turns to running as soon as the
@@ -246,7 +271,9 @@ Item {
     if (!resolved || !installed) return
     if (withList) listDue = true
     if (listProc.running) { if (withList) pollAgain = true; return }
-    if (!daemonProc.running) daemonProc.running = true
+    if (daemonProc.running) return
+    polls += 1
+    daemonProc.running = true
   }
 
   function refresh() { poll(true) }
@@ -276,6 +303,7 @@ Item {
   readonly property string defaultLog: places.log
 
   onDemoChanged: {
+    endLooks()
     if (demo) loadDemo()
     else {
       sandboxes = []; setApprovals([], 0, false); details = ({}); blockedHosts = []; allowedHosts = []; rules = []
@@ -338,15 +366,25 @@ Item {
   // now the setting telemetry.disabled (`sbx settings set telemetry.disabled
   // true`), and it covers these calls too.
   //
-  // Every sbx command of the service is built here or in batch(), except the
-  // opt-out itself (turnReportsOff). While cliAllowed is false they hand out
-  // `refused`, which runs no sbx, so a call that slips past its own check
-  // still reports nothing.
+  // Every sbx command of the service is built here, in checked() or in
+  // batch(), except the opt-out itself (turnReportsOff). While cliAllowed is
+  // false they, and send(), hand out `refused`, which runs nothing, so a call
+  // that slips past its own check still reports nothing.
   readonly property var refused: ["false"]
 
   function timed(seconds, argv) {
     if (!svc.cliAllowed) return svc.refused
     return bounded(seconds, [svc.sbx].concat(argv))
+  }
+
+  // An sbx command that can do more than it was asked for (Sbx.precheck). Right
+  // before it, in the same process, sbx has to say that it will not. Without a
+  // clear yes, also without jq, the command does not run.
+  function checked(seconds, argv, check) {
+    if (!svc.cliAllowed) return svc.refused
+    var script = 'want=$1 name=$2 why=$3; shift 3; setpriv --pdeathsig KILL -- "$1" ' + check.ask + ' | head -c 4194304 '
+      + '| jq -se --arg name "$name" "$want" > /dev/null 2>&1 || { printf "error: %s\\n" "$why" >&2; exit 1; }; exec setpriv --pdeathsig KILL -- "$@"'
+    return bounded(seconds, ["bash", "-c", script, "sbx-enclave", check.want, check.name, check.why, svc.sbx].concat(argv))
   }
 
   // One or more sbx calls that only read, in one process, for
@@ -373,11 +411,22 @@ Item {
   // the limit on socket paths.
   function api(seconds, calls) {
     var script = '[ -n "$1" ] && cd -- "$1" || exit 0; ' + calls.map(function(c) {
-      return "setpriv --pdeathsig KILL -- curl " + (c.stream ? "-sN" : "-sS") + " --max-time " + Math.max(1, Math.round(Number(c.seconds) || 1))
+      return "setpriv --pdeathsig KILL -- curl -q " + (c.stream ? "-sN" : "-sS") + " --max-time " + Math.max(1, Math.round(Number(c.seconds) || 1))
         + " --unix-socket sandboxd.sock " + Sbx.shellWord("http://localhost" + c.path) + (c.stream ? " 2>/dev/null" : "") + " | head -c " + c.limit
         + (c.stream ? "; case ${PIPESTATUS[0]} in 23|141) printf '\\n{\"action\":\"cut\"}\\n';; esac" : "")
     }).join("; printf '\\n\\x1e\\n'; ") + "; true"
     return bounded(seconds, ["bash", "-c", script, "sbx-enclave", svc.daemonDir])
+  }
+
+  // One request on the daemon's socket that changes something. Prints the
+  // reply and, on a line of its own, the HTTP status, and ends with curl's exit
+  // code. $1 is the daemon's folder, as in api(). curl -q: the user's .curlrc
+  // must not change what is sent or printed.
+  function send(seconds, method, path) {
+    if (!svc.cliAllowed) return svc.refused
+    return bounded(seconds + 5, ["bash", "-c", '[ -n "$1" ] && cd -- "$1" && setpriv --pdeathsig KILL -- curl -q -sS --max-time "$2" -X "$3" '
+      + '--unix-socket sandboxd.sock -w "\\n%{http_code}\\n" "http://localhost$4" | head -c 65536; exit "${PIPESTATUS[0]}"',
+      "sbx-enclave", svc.daemonDir, String(seconds), method, path])
   }
 
   // The poll's own reads, in one process (daemon-probe.sh): the daemon's
@@ -553,21 +602,27 @@ Item {
       else if (h) svc.daemon = "running"
       else if ((probe && probe.curlExit === 28) || exitCode === 124 || exitCode === 137) svc.daemon = "unresponsive"
       else svc.daemon = "unknown"
-      if (h && h.version) svc.serverVersion = String(h.version)
+      if (h) svc.serverVersion = h.version ? String(h.version) : ""
       // A daemon that starts, stops or restarts during a poll leaves it
       // unknown: look again soon instead of at the next regular poll.
       if (found.presence === "unknown" && svc.unclearPolls === 1 && svc.autoPoll) unclearRetry.restart()
       if (svc.daemon === "running") {
         // The daemon reports /sandbox and /user-prompts: not before the choice.
-        if (!svc.cliAllowed) { svc.clearList(); return }
-        var withList = svc.listDue || !svc.fresh(svc.listAt, svc.listMaxAge)
-        var calls = [{ path: "/user-prompts", seconds: 2, limit: 524288, stream: true }]
+        if (!svc.cliAllowed) { svc.clearList(); svc.answerLooks(null); return }
+        // A look waits for the list alone, and the stream takes its 2 s.
+        var looking = svc.looks.length > 0
+        var withList = looking || svc.listDue || !svc.fresh(svc.listAt, svc.listMaxAge)
+        var calls = looking ? [] : [{ path: "/user-prompts", seconds: 2, limit: 524288, stream: true }]
         if (withList) calls.unshift({ path: "/sandbox", seconds: 10, limit: 4194304 })
         listProc.withList = withList
         listProc.command = svc.api(20, calls)
         listProc.startedAt = Date.now()
         listProc.running = true
-      } else svc.clearList()
+      } else {
+        svc.clearList()
+        // a look waits for the second try
+        if (!unclearRetry.running) svc.answerLooks(found.presence === "absent" ? [] : null)
+      }
     }
   }
 
@@ -588,9 +643,10 @@ Item {
     stdout: StdioCollector { id: listOut; waitForEnd: true }
     stderr: StdioCollector { id: listErr; waitForEnd: true }
     onExited: {
-      if (svc.demo || !svc.cliAllowed) { svc.pollAgain = false; return }
+      if (svc.demo || !svc.cliAllowed) { svc.pollAgain = false; svc.answerLooks(null); return }
       var parts = String(listOut.text || "").split("\n\x1e\n")
       var refused = ""
+      var listed = false
       if (listProc.withList) {
         var body = svc.parseJson(parts.shift())
         var list = body instanceof Array ? body : body && body.sandboxes instanceof Array ? body.sandboxes : null
@@ -600,7 +656,7 @@ Item {
           svc.error = ""
           svc.listAt = listProc.startedAt
           svc.listDue = false
-          svc.lastActive = { daemon: svc.daemonId, names: svc.activeNames() }
+          listed = true
           svc.clearFinishedAttachJobs()
           svc.trimDetails()
         } else {
@@ -629,6 +685,7 @@ Item {
       }
       // asked for while this ran (later: not inside this onExited)
       if (svc.pollAgain) { svc.pollAgain = false; svc.listDue = true; Qt.callLater(svc.refresh) }
+      svc.answerLooks(listed && !svc.signedOut ? svc.activeNames() : null)
     }
   }
 
@@ -889,11 +946,37 @@ Item {
   // Returns false when the key is busy or the call is not possible (also
   // while usage reports are undecided, see cliAllowed).
   function act(key, argv, seconds, done) {
+    var check = Sbx.precheck(argv)
+    return startJob(key, check ? checked(seconds || 30, argv, check) : timed(seconds || 30, argv), done, null)
+  }
+
+  // read: how to take the output of a command that is no sbx call; what it
+  // returns, { how, why }, goes to done in place of ok and message.
+  function startJob(key, command, done, read) {
     if (demo || !resolved || !installed || !cliAllowed || isBusy(key)) return false
-    var job = jobComp.createObject(svc, { key: key, done: done || null, command: timed(seconds || 30, argv) })
+    var job = jobComp.createObject(svc, { key: key, done: done || null, read: read, command: command })
     setJob(key, { since: Date.now(), last: "" })
     job.running = true
     return true
+  }
+
+  // Removes one sandbox, with the secrets stored for it alone. Whatever the
+  // list says, the sandbox can start, or give its name to a new one, before
+  // the removal arrives. So the conditions go with the request, and the daemon
+  // checks them under the lock it also takes to start a sandbox: it must still
+  // be the one with this id and, unless `running` says that it may run, must
+  // not run or be in use (force=false). `sbx rm` sends the same request, but
+  // without a terminal it works only with --force, which removes a running
+  // sandbox too. Only daemons from 0.55 on hold a running sandbox back
+  // (0.54.1 looks at open sessions only), hence removeProblem.
+  // done(how, why): see Sbx.removeReply. Returns false like act().
+  readonly property string removeProblem: Sbx.versionAtLeast(serverVersion, 0, 55) ? ""
+    : "sbxEnclave removes sandboxes only with sandboxd 0.55 or newer" + (serverVersion !== "" ? " (this one is " + serverVersion + ")" : "")
+
+  function remove(name, id, running, done) {
+    if (removeProblem !== "" || !Sbx.isSandboxName(name) || String(id || "") === "") return false
+    return startJob("rm:" + name, send(60, "DELETE", "/sandbox/" + encodeURIComponent(name) + "?expected_id=" + encodeURIComponent(id)
+      + "&force=" + (running ? "true" : "false") + "&delete_scoped_secrets=true"), done, Sbx.removeReply)
   }
 
   // One line of sbx output without colour codes; a line that redraws itself
@@ -938,10 +1021,15 @@ Item {
     pruneProc.triedAt = 0     // what is stopped may have changed: Setup re-reads the dry run
     var target = /^(stop|rm|ports):(.+)$/.exec(job.key)
     if (target) forgetInspect(target[2])
-    var ok = exitCode === 0
-    var message = ok ? Sbx.errorLine(out) : (exitCode === 124 || exitCode === 137
-      ? "sbx did not answer in time" : Sbx.errorLine(err) || Sbx.errorLine(out) || "sbx exited with code " + exitCode)
-    if (job.done) job.done(ok, message)
+    if (job.read) {
+      var reply = job.read(out, exitCode)
+      if (job.done) job.done(reply.how, reply.why)
+    } else {
+      var ok = exitCode === 0
+      var message = ok ? Sbx.errorLine(out) : (exitCode === 124 || exitCode === 137
+        ? "sbx did not answer in time" : Sbx.errorLine(err) || Sbx.errorLine(out) || "sbx exited with code " + exitCode)
+      if (job.done) job.done(ok, message)
+    }
     refresh()
     job.destroy()
   }
@@ -952,12 +1040,13 @@ Item {
       id: job
       property string key: ""
       property var done: null
+      property var read: null
       property string out: ""
       property string err: ""
       property string outBuf: ""
       property string errBuf: ""
-      function onOutLine(line) { job.out = (job.out + line + "\n").slice(-svc.maxText); svc.jobRead(job.key, line) }
-      function onErrLine(line) { job.err = (job.err + line + "\n").slice(-svc.maxText); svc.jobRead(job.key, line) }
+      function onOutLine(line) { job.out = (job.out + line + "\n").slice(-svc.maxText); if (!job.read) svc.jobRead(job.key, line) }
+      function onErrLine(line) { job.err = (job.err + line + "\n").slice(-svc.maxText); if (!job.read) svc.jobRead(job.key, line) }
       stdout: SplitParser { splitMarker: ""; onRead: function(data) { job.outBuf = svc.drainLines(job.outBuf, data, false, job.onOutLine) } }
       stderr: SplitParser { splitMarker: ""; onRead: function(data) { job.errBuf = svc.drainLines(job.errBuf, data, false, job.onErrLine) } }
       onExited: function(exitCode) {

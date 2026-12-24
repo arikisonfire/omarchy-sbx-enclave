@@ -94,8 +94,9 @@ if [ "$dir" = ok ]; then
   pid=$(head -c 32 -- sandboxd.pid 2>/dev/null | tr -cd 0-9)
   pt=$(stat -L -c %.9Y -- sandboxd.pid 2>/dev/null)
   l2=$(holders)
-  # at most 64 KiB of the reply; more is no health reply (curl then fails)
-  body=$(set -o pipefail; setpriv --pdeathsig KILL -- curl -sS --max-time 6 --unix-socket sandboxd.sock \
+  # at most 64 KiB of the reply; more is no health reply (curl then fails).
+  # -q: a .curlrc must not change what comes back
+  body=$(set -o pipefail; setpriv --pdeathsig KILL -- curl -q -sS --max-time 6 --unix-socket sandboxd.sock \
     -w '\n%{http_code}' http://localhost/daemon/health 2>/dev/null | head -c 65536)
   rc=$?
   code=${body##*$'\n'}; [[ $code =~ ^[0-9]{3}$ ]] || code=-
