@@ -98,7 +98,7 @@ function build(home) {
 
   var health = [
     { name: "CLI binary", status: "pass", message: "found", hint: "" },
-    { name: "Binary version", status: "pass", message: "v0.54.1", hint: "" },
+    { name: "Binary version", status: "pass", message: "v0.57.0", hint: "" },
     { name: "Daemon", status: "pass", message: "healthy", hint: "" },
     { name: "Virtualization", status: "pass", message: "supported", hint: "" },
     { name: "Disk space", status: "warn", message: "9.4GiB free", hint: "Sandboxes and their images need room to grow. Remove stopped sandboxes under Clean up, or see https://docs.docker.com/ai/sandboxes/" },
@@ -113,7 +113,7 @@ function build(home) {
       { name: "pi-docs", agent: "pi", stopped_at: iso(3 * HOUR), workspaces: [w("/Notes/docs")] },
       { name: "scratch", agent: "shell", stopped_at: iso(2 * DAY), workspaces: [] }
     ],
-    version: { client: "v0.54.1", server: "v0.54.1" },
+    version: { client: "v0.57.0", server: "v0.57.0" },
     daemonLog: h + "/.local/state/sandboxes/sandboxes/sandboxd/daemon.log"
   }
 }

@@ -62,7 +62,11 @@ Item {
   // folder and options from it.
   readonly property var runArgv: existing ? ["run", "--name", effectiveName] : Sbx.launchArgs(launchSpec, "run")
   readonly property var createArgv: Sbx.launchArgs(launchSpec, "create")
-  readonly property bool ready: path !== "" && folderOk && nameIssue === ""
+  // Even a reattach can start a sandbox with a saved kit.
+  readonly property string heldBack: svc.heldBack(runArgv)
+  // Hints name commands, too: one that starts a sandbox gives way to the reason.
+  readonly property string loginHint: heldBack !== "" && agentInfo.login.indexOf("`sbx run ") >= 0 ? heldBack : agentInfo.login
+  readonly property bool ready: path !== "" && folderOk && nameIssue === "" && heldBack === ""
 
   // Recent folders: the workspaces of the sandboxes you have.
   readonly property var recentFolders: {
@@ -513,7 +517,7 @@ Item {
         wrapMode: Text.WordWrap
         text: root.agentInfo.secret && root.panel.hasSecret(root.agentInfo.secret, root.effectiveName)
           ? root.panel.icons.check + "  Your " + root.agentInfo.secret + " credentials are stored: the proxy signs the agent in, the key never enters the sandbox."
-          : root.panel.icons.key + "  " + root.agentInfo.login
+          : root.panel.icons.key + "  " + root.loginHint
         color: root.panel.dim
         font.family: root.panel.ff
         font.pixelSize: Style.font.caption
@@ -552,7 +556,7 @@ Item {
             wrapMode: Text.WordWrap
             text: root.nameIssue !== "" ? root.panel.icons.alert + "  " + root.nameIssue
               : root.spec.name === "" ? "Empty: sbx uses " + root.effectiveName + (root.effectiveName !== root.plainName && root.path !== "" ? ", because " + root.plainName + " belongs to another folder" : "")
-              : "Reattach later with: sbx run --name " + root.effectiveName
+              : root.heldBack !== "" ? "" : "Reattach later with: sbx run --name " + root.effectiveName
             color: root.nameIssue !== "" ? root.panel.urgent : root.panel.dim
             font.family: root.panel.ff
             font.pixelSize: Style.font.caption
@@ -831,9 +835,9 @@ Item {
             id: kits
             width: parent.width
             values: root.spec.kits || []
-            placeholder: "Mixin kit: ~/dir, ~/file.zip, git URL or OCI ref (experimental)"
+            placeholder: root.svc.tooOld !== "" ? "Needs " + root.svc.tooOld : "Mixin kit: ~/dir, ~/file.zip, git URL or OCI ref (experimental)"
             // a relative one would count from the shell's folder, not from yours
-            validate: function(v) { return /^\.\.?(\/|$)/.test(v) ? "Use a full path, e.g. ~/kits/my-kit" : "" }
+            validate: function(v) { return root.svc.heldBack(["kit"]) || (/^\.\.?(\/|$)/.test(v) ? "Use a full path, e.g. ~/kits/my-kit" : "") }
             foreground: root.panel.fg
             accent: root.panel.accent
             urgent: root.panel.urgent
@@ -903,8 +907,10 @@ Item {
 
     CommandLine {
       width: parent.width
-      command: root.path !== "" ? Sbx.commandLine(root.runArgv) : "sbx run " + Sbx.agentRef(root.spec.agent) + " <folder>"
+      // instead of a command that is unsafe with this sbx, why it is held back
+      command: root.heldBack !== "" ? "# " + root.heldBack : root.path !== "" ? Sbx.commandLine(root.runArgv) : "sbx run " + Sbx.agentRef(root.spec.agent) + " <folder>"
       live: root.panel.opened
+      mayCopy: root.panel.mayCopy
       foreground: root.panel.fg
       accent: root.panel.accent
       fontFamily: root.panel.ff

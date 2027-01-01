@@ -5,9 +5,10 @@ import Quickshell
 import qs.Commons
 import qs.Ui
 import "Guide.js" as Guide
+import "Sbx.js" as Sbx
 
 // The sbx guide: search on top, the words you meet, then commands grouped by
-// task. Each command can be copied.
+// task. Only commands available for this sbx can be copied.
 Item {
   id: root
 
@@ -139,6 +140,9 @@ Item {
               id: entry
               required property var modelData
               readonly property bool hot: entryHover.hovered
+              // The same gate covers the commands here, the launcher and the
+              // dashboard, including kits a sandbox was made with.
+              readonly property bool held: root.panel.svc.tooOld !== "" && Sbx.needsVersion(modelData.cmd.split(" ").slice(1))
               width: section.width
               implicitHeight: entryColumn.implicitHeight + Style.space(10)
 
@@ -175,10 +179,11 @@ Item {
                   font.bold: true
                 }
                 Text {
+                  visible: !entry.held
                   width: parent.width
                   textFormat: Text.PlainText
                   wrapMode: Text.WrapAnywhere
-                  text: "❯ " + entry.modelData.cmd
+                  text: entry.held ? "" : "❯ " + entry.modelData.cmd
                   color: root.panel.accent
                   font.family: root.panel.ff
                   font.pixelSize: Style.font.bodySmall
@@ -188,7 +193,8 @@ Item {
                   width: parent.width
                   textFormat: Text.PlainText
                   wrapMode: Text.WordWrap
-                  text: entry.modelData.text
+                  text: entry.held ? "Needs " + root.panel.svc.tooOld + ". "
+                    + (entry.modelData.old || "A sandbox starts with the kits and mounts it was made with, which are not safe in older ones.") : entry.modelData.text
                   color: root.panel.dim
                   font.family: root.panel.ff
                   font.pixelSize: Style.font.caption
@@ -205,12 +211,13 @@ Item {
                 Behavior on opacity { NumberAnimation { duration: 100 } }
 
                 PanelActionButton {
+                  visible: !entry.held
                   iconText: root.panel.icons.copy
                   tooltipText: "Copy the command"
                   foreground: root.panel.fg
                   hoverColor: root.panel.accent
                   fontFamily: root.panel.ff
-                  onClicked: root.panel.copyText(entry.modelData.cmd)
+                  onClicked: if (!entry.held) root.panel.copyText(entry.modelData.cmd)
                 }
               }
             }

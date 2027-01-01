@@ -163,6 +163,7 @@ Panel {
     if (tab === "network") svc.loadPolicy()
     if (tab === "launch" || tab === "setup") svc.loadCatalog()
     if (tab === "setup") svc.loadPrune()
+    if (tab === "guide" || tab === "sandboxes") svc.loadVersion()
   }
 
   onOpenedChanged: if (opened) { loadForTab(); scan.restart() }
@@ -304,10 +305,12 @@ Panel {
   }
   function disarm() { armedKey = ""; armTimer.stop() }
 
-  // Why a click started nothing.
-  function refused() {
+  // Why a click started nothing. argv: the sbx command it was for, if any.
+  function refused(argv) {
+    var held = argv ? svc.heldBack(argv) : ""
     if (svc.blockedBy !== "") flash(svc.blockedBy, true)
     else if (!svc.cliAllowed) flash(reportsQuestion, true)
+    else if (held !== "") flash(held, true)
     else flash("Still working on the last request …", false)
   }
 
@@ -322,7 +325,7 @@ Panel {
       else flash((o.fail || "Failed") + ": " + message, true)
       if (o.after) o.after(success)
     })
-    if (!started) refused()
+    if (!started) refused(argv)
     return started
   }
 
@@ -334,6 +337,8 @@ Panel {
   function terminal(args, mode, agentId) {
     if (demoMode) { flash("Demo · would open a terminal:  " + cmdLine(args), false); return false }
     if (svc.blockedBy !== "" || !svc.cliAllowed) { refused(); return false }
+    var held = svc.heldBack(args)
+    if (held !== "") { flash(held, true); return false }
     if (mode === "float") shellFloat(cmdLine(args))
     else {
       var appId = Sbx.terminalAppId(agentId)
@@ -489,6 +494,8 @@ Panel {
   // turns to the new sandbox's card.
   function launch(argv, attach, agentId) {
     if (attach) { terminal(argv, "tile", agentId); return }
+    var held = svc.heldBack(argv)
+    if (held !== "") { flash(held, true); return }
     if (demoMode) { flash("Demo · would run:  " + cmdLine(argv), false); return }
     var i = argv.indexOf("--name")
     var name = i >= 0 ? String(argv[i + 1]) : "the sandbox"
@@ -694,7 +701,15 @@ Panel {
     shellFloat("less +G " + Sbx.shellWord(svc.daemonLog))
   }
 
+  // The demo shows the commands of a current sbx, whatever is installed here,
+  // so it keeps them out of the clipboard.
+  function mayCopy(text) {
+    if (demoMode) flash("Demo · would copy:  " + text, false)
+    return !demoMode
+  }
+
   function copyText(text) {
+    if (!mayCopy(text)) return
     Quickshell.execDetached(Sbx.copyJob(text))
     flash("Copied  " + text, false)
   }

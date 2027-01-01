@@ -536,26 +536,39 @@ Item {
     }
   }
 
-  // The client version, when Launch or Setup loads the catalog: once an hour
-  // (sbx may be updated while the shell runs), sooner when it was not found.
+  // Check again when a tab needs the version, at most once a minute.
+  // Never run the CLI for this while usage reports are undecided.
   property double versionTriedAt: 0
 
   function loadVersion() {
     if (demo || !resolved || !installed || !cliAllowed || versionProc.running) return
-    if (fresh(versionTriedAt, clientVersion !== "" ? 3600000 : 60000)) return
+    if (fresh(versionTriedAt, 60000)) return
     versionTriedAt = Date.now()
     versionProc.running = true
+  }
+
+  // Why sandbox commands wait, or "". Only a live health check tells the
+  // version of a daemon. A stopped one counts as the CLI, because sbx starts
+  // it from its own program file. The demo shows a current sbx and runs nothing.
+  readonly property string tooOld: demo ? "" : Sbx.tooOld(resolved && installed && cliAllowed ? clientVersion : "",
+    daemon === "running" ? serverVersion : daemon === "stopped" ? clientVersion : "")
+
+  function heldBack(argv) {
+    return tooOld !== "" && Sbx.needsVersion(argv) ? "Sandbox commands need " + tooOld : ""
   }
 
   Process {
     id: versionProc
     command: svc.batch(15, [["version", "--json"]])
     stdout: StdioCollector { id: versionOut; waitForEnd: true }
-    onExited: {
-      var v = svc.parseJson(String(versionOut.text || "").split("\n\x1e\n")[0])
-      if (!v || svc.demo) return
-      svc.clientVersion = v.client && v.client.version ? String(v.client.version) : ""
-      if (v.server && v.server.version) svc.serverVersion = String(v.server.version)
+    stderr: StdioCollector { id: versionErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (svc.demo) return
+      // batch reports the inner command's exit code on stderr. A timeout,
+      // partial output or nonzero status invalidates the previous result.
+      var ok = exitCode === 0 && svc.cliAllowed && String(versionErr.text || "").endsWith("\n\x1e0\n")
+      var v = ok ? svc.parseJson(String(versionOut.text || "").split("\n\x1e\n")[0]) : null
+      svc.clientVersion = v && v.client && typeof v.client.version === "string" ? v.client.version : ""
     }
   }
 
@@ -602,7 +615,7 @@ Item {
       else if (h) svc.daemon = "running"
       else if ((probe && probe.curlExit === 28) || exitCode === 124 || exitCode === 137) svc.daemon = "unresponsive"
       else svc.daemon = "unknown"
-      if (h) svc.serverVersion = h.version ? String(h.version) : ""
+      svc.serverVersion = h && typeof h.version === "string" ? h.version : ""
       // A daemon that starts, stops or restarts during a poll leaves it
       // unknown: look again soon instead of at the next regular poll.
       if (found.presence === "unknown" && svc.unclearPolls === 1 && svc.autoPoll) unclearRetry.restart()
@@ -946,6 +959,7 @@ Item {
   // Returns false when the key is busy or the call is not possible (also
   // while usage reports are undecided, see cliAllowed).
   function act(key, argv, seconds, done) {
+    if (heldBack(argv) !== "") return false
     var check = Sbx.precheck(argv)
     return startJob(key, check ? checked(seconds || 30, argv, check) : timed(seconds || 30, argv), done, null)
   }
@@ -1083,11 +1097,11 @@ Item {
   readonly property int createSteps: Math.max(createStepTitles.length, createDone + (createStep !== "" ? 1 : 0))
   readonly property bool creating: createProc.running || createStopProc.running
 
-  // Returns false while a create runs or when sbx is not usable. `done(ok,
-  // message, stopped)` runs at the end. An image can be a few GB, so there is
+  // Returns false while a create runs or when sbx is unavailable or too old.
+  // `done(ok, message, stopped)` runs at the end. An image can be a few GB, so there is
   // half an hour for it.
   function create(name, argv, done, mayStop) {
-    if (demo || !resolved || !installed || !cliAllowed || creating) return false
+    if (demo || !resolved || !installed || !cliAllowed || creating || heldBack(argv) !== "") return false
     createName = String(name || "")
     createStopAfter = !!mayStop
     createProc.mayStop = mayStop || null

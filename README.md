@@ -137,9 +137,10 @@ whether the daemon runs.
 ## Requirements
 
 - Omarchy with the Quickshell-based shell (Omarchy Quattro)
-- Docker Sandboxes (`sbx`) installed on the host and signed in, see below. Docker
-  Desktop and Docker Engine are not needed. Tested with `sbx` 0.57.0. *Remove* and
-  *Prune* need 0.55 or newer, whose daemon refuses to remove a sandbox that runs.
+- Docker Sandboxes (`sbx`) 0.55 or newer, installed on the host and signed in, see
+  below. Docker Desktop and Docker Engine are not needed. Tested with `sbx` 0.57.0.
+  With an older one, sbxEnclave starts and opens no sandboxes (see
+  [Security and privacy](#security-and-privacy)).
 
 Everything else it uses ships with Omarchy: `bash`, `curl`, `jq`, `timeout`,
 `setpriv`, `stat`, `flock`, `wl-copy`, `xdg-open`, `less`, and for the folder
@@ -306,6 +307,19 @@ files of its own; its settings leave with its entry in the bar.
 - **Your workspace is not trusted.** An agent in direct mode can write to your
   folder, including `.git`. sbxEnclave reads only `.git/HEAD` to show the branch and
   never runs `git` there.
+- **Old versions of `sbx` are held back.** They have holes that Docker has closed
+  since: a private clone could run a program that a sandbox had put into the
+  repository's Git settings (closed in 0.50), `sbx cp` could be led to files outside
+  the folders you share (0.51), a mount to another folder of yours (0.54), and a
+  changed kit could have a stored key sent to its own host (0.55). A sandbox keeps
+  the kits, the clone and the mounts it was made with. So until both `sbx` and its
+  daemon are 0.55 or newer, sbxEnclave starts and opens no sandbox at all. *Launch*,
+  *Open agent*, *Shell*, *Dashboard* and *Publish* (opening a port starts a stopped
+  sandbox) say what is missing, and the guide shows the reason instead of the
+  commands for these. The list, *Stop* and the network rules keep working. *Remove*
+  and *Prune* wait for a 0.55 daemon too, because older ones also remove a sandbox
+  that runs. A test build, or a version that cannot be read, counts as old. A stopped
+  daemon counts as the version of `sbx`, which starts it.
 - **Kit agents are pinned.** Antigravity, Hermes and Pi start from Docker's published
   kits by digest, never by a tag such as `latest`, so a release always starts the same
   build: this one Antigravity 1.5.27, Hermes Agent 1.0.0 and Pi 1.8.0. Newer versions

@@ -6,7 +6,8 @@ import qs.Ui
 import "Sbx.js" as Sbx
 
 // The exact sbx command as a terminal line: accent prompt, the command, a
-// block cursor that blinks while `live`, and a copy button.
+// block cursor that blinks while `live`, and a copy button. A line that starts
+// with # says why there is no command, so there is nothing to copy.
 Rectangle {
   id: root
 
@@ -18,6 +19,8 @@ Rectangle {
   property string copyIcon: String.fromCodePoint(0xF018F)
   property string checkIcon: String.fromCodePoint(0xF012C)
   property bool copied: false
+  property var mayCopy: function(text) { return true }
+  readonly property bool comment: command.charAt(0) === "#"
 
   implicitHeight: Math.max(body.implicitHeight, copyButton.implicitHeight) + Style.space(14)
   radius: Style.cornerRadius
@@ -26,7 +29,7 @@ Rectangle {
   border.color: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.16)
 
   function copy() {
-    if (root.command === "") return
+    if (root.command === "" || root.comment || !root.mayCopy(root.command)) return
     Quickshell.execDetached(Sbx.copyJob(root.command))
     root.copied = true
     copiedTimer.restart()
@@ -90,6 +93,7 @@ Rectangle {
 
   PanelActionButton {
     id: copyButton
+    visible: !root.comment
     anchors.right: parent.right
     anchors.rightMargin: Style.space(6)
     anchors.verticalCenter: parent.verticalCenter

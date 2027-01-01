@@ -1,7 +1,8 @@
 .pragma library
 
 // The sbx guide: the words you meet, then the commands grouped by what you
-// want to do. Checked against sbx 0.45 to 0.57.
+// want to do. Checked against sbx 0.55 to 0.57. `old` says what is unsafe about
+// a command in older versions: there the guide shows that instead of it.
 
 var CONCEPTS = [
   { term: "Sandbox", text: "A small virtual machine (microVM) for one agent: its own Linux, its own Docker, its own network. It sees only the folders you hand it." },
@@ -28,7 +29,8 @@ var SECTIONS = [
     { title: "Create without attaching", cmd: "sbx create --name my-project claude .",
       text: "Sets it up in the background. It stops again when no session keeps it running." },
     { title: "Work on a private Git clone", cmd: "sbx run --clone claude .",
-      text: "Your working tree stays untouched. Get the agent's commits with git fetch sandbox-<name>. Fixed at creation." },
+      text: "Your working tree stays untouched. Get the agent's commits with git fetch sandbox-<name>. Fixed at creation.",
+      old: "In some older ones Git could run a program on your machine that a sandbox had put into the repository's settings." },
     { title: "More folders, some read-only", cmd: "sbx run claude ~/app ~/docs:ro",
       text: "Extra folders appear at the same path inside. :ro keeps a folder, or a single file, out of the agent's reach for writing." },
     { title: "No host folder at all", cmd: "sbx create --name scratch claude",
@@ -58,15 +60,20 @@ var SECTIONS = [
   ]},
   { id: "files", title: "Files and ports", items: [
     { title: "Copy into a sandbox", cmd: "sbx cp ./config.json my-project:/home/agent/workspace/",
-      text: "One side is SANDBOX:/absolute/path. Copying between two sandboxes is not supported." },
+      text: "One side is SANDBOX:/absolute/path. Copying between two sandboxes is not supported.",
+      old: "In some older ones a sandbox could make a copy read or overwrite files outside the folder you share." },
     { title: "Copy out of a sandbox", cmd: "sbx cp my-project:/home/agent/workspace/out.log ./",
-      text: "For results that do not live in a mounted folder." },
+      text: "For results that do not live in a mounted folder.",
+      old: "In some older ones a sandbox could make a copy read or overwrite files outside the folder you share." },
     { title: "Add a folder to a running sandbox", cmd: "sbx mount my-project ~/data:/data:ro",
-      text: "Kept across restarts. Undo with sbx umount my-project ~/data:/data." },
+      text: "Kept across restarts. Undo with sbx umount my-project ~/data:/data.",
+      old: "In some older ones a sandbox could write to a read-only mount, or lead another sandbox's mount to a different folder of yours." },
     { title: "Publish a port", cmd: "sbx port publish my-project 8080:3000",
-      text: "Sandbox port 3000 becomes http://localhost:8080. The server inside must listen on 0.0.0.0. Before sbx 0.57: sbx ports my-project --publish 8080:3000." },
+      text: "Sandbox port 3000 becomes http://localhost:8080. The server inside must listen on 0.0.0.0. Before sbx 0.57: sbx ports my-project --publish 8080:3000.",
+      old: "Publishing a port starts a stopped sandbox, with the kits and mounts it was made with. Those are not safe in older ones." },
     { title: "Let the system pick the port", cmd: "sbx port publish my-project 3000",
-      text: "sbx port ls my-project then shows which host port it got." },
+      text: "sbx port ls my-project then shows which host port it got.",
+      old: "Publishing a port starts a stopped sandbox, with the kits and mounts it was made with. Those are not safe in older ones." },
     { title: "Stop forwarding a port", cmd: "sbx port unpublish my-project 8080:3000",
       text: "A port is forwarded only while the sandbox runs." },
     { title: "Reach your machine from inside", cmd: "curl http://host.docker.internal:3000",
@@ -116,7 +123,8 @@ var SECTIONS = [
     { title: "Load MCP into a running sandbox", cmd: "sbx mcp load notion --sandbox my-project",
       text: "The agent sees the new tools without a restart." },
     { title: "Add a kit", cmd: "sbx run claude --kit ./my-mixin/",
-      text: "Experimental: tools, configuration and network rules as one package." }
+      text: "Experimental: tools, configuration and network rules as one package.",
+      old: "In older ones a changed kit could have a stored key sent to its own host." }
   ]},
   { id: "trouble", title: "Daemon and trouble", items: [
     { title: "Is the daemon running?", cmd: "sbx daemon status",

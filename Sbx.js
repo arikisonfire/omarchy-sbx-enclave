@@ -4,7 +4,7 @@
 // lists, daemon API parsing and display formatting. No QML, no state.
 
 // ------------------------------------------------------------------ agents
-// Agents of sbx 0.45 to 0.57. `secret` is the service an API key is stored
+// Agents of sbx 0.55 to 0.57. `secret` is the service an API key is stored
 // under with `sbx secret set <service>`; `login` says how to sign in without
 // one. An agent with a `kit` is not built into sbx: Launch passes that
 // sandbox kit reference where the agent name goes. The kits are Docker's
@@ -205,10 +205,37 @@ function portProblem(spec) {
   return ok(m[1]) && ok(m[2]) ? "" : "Ports go from 1 to 65535"
 }
 
-// Whether a version of sbx ("v0.57.0") is at least major.minor.
+// Only stable releases count. A prefix like "0.55" in a development build
+// or a malformed reply is not evidence that the fixes are present.
+function releaseVersion(version) {
+  if (typeof version !== "string" || version.length > 64) return null
+  return /^v?(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5}))?(?:\+[\w-]+(?:\.[\w-]+)*)?$/.exec(version)
+}
+
 function versionAtLeast(version, major, minor) {
-  var m = /^v?(\d+)\.(\d+)/.exec(String(version || ""))
+  var m = releaseVersion(version)
   return m !== null && (Number(m[1]) > major || (Number(m[1]) === major && Number(m[2]) >= minor))
+}
+
+// Check both sides: the CLI handles workspace copies, the daemon handles
+// credentials for kits. An unverified version must not unlock either path.
+function tooOld(client, server) {
+  var cli = versionAtLeast(client, 0, 55)
+  if (cli && versionAtLeast(server, 0, 55)) return ""
+  var found = cli ? server : client
+  var why = !releaseVersion(found) ? (cli ? "daemon" : "CLI") + " version unknown; check Setup"
+    : cli ? "daemon is still " + found + "; check Setup" : "yours is " + found
+  return "sbx 0.55 or newer (" + why + ")"
+}
+
+// A plain run can reopen an existing sandbox, and exec starts a stopped one,
+// as publishing a port does. None of them has to name its saved kits, clone
+// or mounts. The dashboard opens sandboxes too: `sbx tui`, or `sbx` without a
+// verb. argv: what follows `sbx`.
+function needsVersion(argv) {
+  var verb = argv[0]
+  return !verb || ["run", "create", "exec", "attach", "start", "cp", "kit", "mount", "tui"].indexOf(verb) >= 0
+    || (verb === "port" && argv[1] === "publish") || (verb === "ports" && argv.indexOf("--publish") >= 0)
 }
 
 // sbx 0.57 announces the end of `sbx ports` and brings `sbx port publish`.
